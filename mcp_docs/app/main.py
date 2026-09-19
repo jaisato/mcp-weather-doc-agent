@@ -1,0 +1,72 @@
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import FileResponse
+from pathlib import Path
+from uuid import uuid4
+import os, shutil, re, tempfile
+from markdownify import markdownify as md
+from bs4 import BeautifulSoup
+from pypdf import PdfReader
+from docx import Document
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+provider=TracerProvider(); trace.set_tracer_provider(provider)
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=os.getenv('OTEL_EXPORTER_OTLP_ENDPOINT','http://localhost:4318')+'/v1/traces')))
+tracer=trace.get_tracer('mcp-docs')
+app=FastAPI(title='MCP Document Converter Tool')
+FastAPIInstrumentor.instrument_app(app)
+STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted')).resolve(); STORAGE.mkdir(parents=True, exist_ok=True)
+
+@app.get('/health')
+def health(): return {'ok': True, 'service': 'mcp-docs'}
+
+@app.get('/.well-known/mcp.json')
+def manifest():
+    return {'name':'mcp-docs','tools':[{'name':'convert_to_markdown','description':'Convert txt/html/md/pdf/docx to markdown. Upload multipart field file.'}]}
+
+def to_markdown(path: Path, filename: str) -> str:
+    ext=path.suffix.lower()
+    if ext in ['.md','.markdown']:
+        return path.read_text(errors='ignore')
+    if ext == '.txt':
+        return '# Documento convertido\n\n' + path.read_text(errors='ignore')
+    if ext in ['.html','.htm']:
+        return md(path.read_text(errors='ignore'))
+    if ext == '.pdf':
+        reader=PdfReader(str(path)); text='\n\n'.join((p.extract_text() or '') for p in reader.pages)
+        return f'# {filename}\n\n' + text
+    if ext == '.docx':
+        doc=Document(str(path)); parts=[]
+        for p in doc.paragraphs:
+            if p.text.strip(): parts.append(p.text.strip())
+        return f'# {filename}\n\n' + '\n\n'.join(parts)
+    raise HTTPException(400, f'Unsupported file extension: {ext}')
+
+@app.post('/tools/convert_to_markdown')
+async def convert_to_markdown(file: UploadFile=File(...)):
+    with tracer.start_as_current_span('tool.invoke', attributes={'tool.name':'convert_to_markdown','mcp.service':'docs'}):
+        filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+        extension = Path(filename).suffix.lower()
+        if extension not in {".md", ".markdown", ".txt", ".html", ".htm", ".pdf", ".docx"}:
+            raise HTTPException(400, "Unsupported file extension")
+        job = uuid4().hex
+        with tempfile.TemporaryDirectory(prefix=job + "_", dir=STORAGE) as temporary:
+            original = Path(temporary) / ("source" + extension)
+            with original.open("wb") as output:
+                shutil.copyfileobj(file.file, output)
+            markdown = to_markdown(original, filename)
+        out = STORAGE / f"{job}.md"
+        out.write_text(markdown, encoding="utf-8")
+        return {"job_id": job, "filename": filename, "markdown_preview": markdown[:1000],
+                "download_path": f"/downloads/{job}.md"}
+
+@app.get('/downloads/{name}')
+def download(name: str):
+    if not re.fullmatch(r"[0-9a-f]{32}\.md", name):
+        raise HTTPException(404, "Not found")
+    path=STORAGE/name
+    if path.is_symlink() or not path.is_file(): raise HTTPException(404,'Not found')
+    return FileResponse(path, media_type='text/markdown', filename=name)

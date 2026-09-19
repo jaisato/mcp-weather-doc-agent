@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+
+# Secrets / environment files (only the examples are versioned)
+.env
+.env.*
+*.env
+!.env.example
+!.env.*.example
+!*.env.example
+
+# Converted documents: storage/ is a bind mount (./storage:/app/storage) and the
+# service creates storage/converted at startup, so nothing under it is versioned.
+storage/
+
+# Data, outputs and heavy artifacts
+data/
+outputs/
+wandb/
+*.safetensors
+*.bin
+*.pt
+chroma_db/
+qdrant_storage/
+.qdrant/
+.langfuse-db/
+
+# Logs
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

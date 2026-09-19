@@ -1,0 +1,99 @@
+# MCP Weather + Document Agent
+
+Proyecto completo con stack Docker/WSL2:
+
+- `mcp-weather`: servicio MCP tool para meteorología usando Open-Meteo.
+- `mcp-docs`: servicio MCP tool para convertir documentos `.txt`, `.md`, `.html`, `.pdf`, `.docx` a Markdown.
+- `agent-api`: API FastAPI que actúa como agente, decide la tool MCP y devuelve respuesta al usuario.
+- OTEL Collector básico para trazas `session.start` y `tool.invoke`.
+
+Open-Meteo es una API pública open-source con repositorio en GitHub y no requiere API key para prototipos.
+
+## Requisitos
+
+- Windows 11 + Docker Desktop con integración WSL2.
+- Ubuntu en WSL2.
+- Recomendado: clonar en `/home/<usuario>/projects`, no en `/mnt/c`, para evitar I/O lento.
+
+## Arranque local
+
+```bash
+cp .env.example .env
+docker compose -f docker-compose.wsl2.yml up --build
+```
+
+Servicios:
+
+- API agente: `http://localhost:8000`
+- MCP Weather: `http://localhost:8001`
+- MCP Docs: `http://localhost:8002`
+- OTEL Collector metrics: `http://localhost:8889/metrics`
+
+## Uso: meteorología
+
+```bash
+curl -X POST http://localhost:8000/chat \
+  -H 'content-type: application/json' \
+  -d '{"message":"Qué tiempo hará en Terrassa los próximos días", "location":"Terrassa", "days":3}'
+```
+
+También puedes invocar la tool directamente:
+
+```bash
+curl -X POST http://localhost:8001/tools/weather_forecast \
+  -H 'content-type: application/json' \
+  -d '{"location":"Barcelona", "days":3}'
+```
+
+## Uso: convertir documento a Markdown
+
+```bash
+printf '<h1>Demo</h1><p>Documento HTML</p>' > demo.html
+curl -X POST http://localhost:8000/documents/convert \
+  -F "file=@demo.html" \
+  -F "instruction=Convierte a markdown"
+```
+
+La respuesta incluye `download_url`, por ejemplo:
+
+```text
+http://localhost:8000/downloads/<job>.md
+```
+
+## LLM Hugging Face
+
+Por defecto `LLM_PROVIDER=mock` para que funcione rápido en CPU. Para probar Hugging Face local:
+
+```bash
+LLM_PROVIDER=hf HF_MODEL_ID=google/flan-t5-small docker compose -f docker-compose.wsl2.yml up --build
+```
+
+Para producción o GPU, sustituye el modelo por uno más potente o usa un endpoint externo. El agente conserva el contrato de API.
+
+## Tests smoke
+
+Con los servicios levantados:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install pytest httpx
+pytest -q
+```
+
+## Despliegue Docker básico
+
+```bash
+docker build -t mcp-weather ./mcp_weather
+docker build -t mcp-docs ./mcp_docs
+docker build -t mcp-agent-api ./agent_api
+```
+
+En VPS barato puedes ejecutar el mismo compose detrás de Nginx/Caddy y definir `PUBLIC_BASE_URL=https://tu-dominio`.
+
+## Seguridad y límites
+
+- La conversión PDF usa extracción de texto, no OCR.
+- No ejecutes archivos subidos; solo se leen/parsing.
+- Añade autenticación y límite de tamaño antes de exponerlo públicamente.
+- Open-Meteo free tier es apropiado para prototipos; revisa licencia/condiciones para uso comercial.

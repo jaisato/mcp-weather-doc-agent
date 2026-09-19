@@ -1,0 +1,50 @@
+import importlib.util
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def service(tmp_path, monkeypatch):
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    path = Path(__file__).resolve().parents[1] / "mcp_docs/app/main.py"
+    spec = importlib.util.spec_from_file_location("docs_service_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    with TestClient(module.app, raise_server_exceptions=False) as client:
+        yield module, client
+    module.provider.shutdown()
+
+
+@pytest.mark.parametrize("filename", ["../escape.txt", "C:\\uploads\\document.txt", "plain.txt"])
+def test_upload_names_are_normalized_and_sources_removed(service, filename):
+    module, client = service
+    response = client.post("/tools/convert_to_markdown", files={"file": (filename, b"hello", "text/plain")})
+    assert response.status_code == 200
+    result = response.json()
+    assert "/" not in result["filename"] and "\\" not in result["filename"]
+    assert client.get(result["download_path"]).status_code == 200
+    assert [p.name for p in module.STORAGE.iterdir()] == [result["job_id"] + ".md"]
+
+
+def test_unsupported_upload_leaves_no_files(service):
+    module, client = service
+    assert client.post("/tools/convert_to_markdown", files={"file": ("bad.exe", b"x")}).status_code == 400
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_failed_conversion_removes_temporary_source(service):
+    module, client = service
+    assert client.post("/tools/convert_to_markdown", files={"file": ("bad.pdf", b"invalid")}).status_code == 500
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_download_rejects_other_files_and_symlinks(service, tmp_path):
+    module, client = service
+    (module.STORAGE / "private.txt").write_text("private")
+    assert client.get("/downloads/private.txt").status_code == 404
+    name = "a" * 32 + ".md"
+    (module.STORAGE / name).symlink_to(module.STORAGE / "private.txt")
+    assert client.get("/downloads/" + name).status_code == 404

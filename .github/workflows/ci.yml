@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: "**/requirements*.txt"
+      - name: Install dependencies (agent_api, mcp_weather and mcp_docs requirements)
+        run: |
+          python -m pip install --upgrade pip
+          while IFS= read -r -d '' f; do
+            echo "== pip install -r $f"
+            pip install -r "$f"
+          done < <(find . -name 'requirements*.txt' -not -path './.git/*' -print0)
+          pip install ruff pytest
+      - name: Lint (ruff)
+        # Informational on the first runs; remove continue-on-error once the baseline is clean.
+        continue-on-error: true
+        run: ruff check .
+      - name: Byte-compile
+        run: python -m compileall -q .
+      - name: Tests
+        # tests/test_smoke.py needs the docker-compose stack on localhost:8000, so it
+        # is excluded here; run it locally with `docker compose up` (see README).
+        run: python -m pytest -q --ignore=tests/test_smoke.py
