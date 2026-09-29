@@ -17,6 +17,26 @@ FastAPIInstrumentor.instrument_app(app)
 WEATHER=os.getenv('MCP_WEATHER_URL','http://localhost:8001')
 DOCS=os.getenv('MCP_DOCS_URL','http://localhost:8002')
 PUBLIC=os.getenv('PUBLIC_BASE_URL','http://localhost:8000').rstrip('/')
+STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted'))
+
+
+def upstream_error(exc: httpx.HTTPError) -> HTTPException:
+    """Traduce un fallo de una tool MCP a una respuesta HTTP con sentido.
+
+    raise_for_status() sin capturar convertia en 500 tanto un 404 de la tool
+    (ciudad no encontrada) como un 400 (extension no soportada) o una tool
+    caida. Un 4xx es un problema de la entrada del usuario: se propaga con su
+    detalle. Un 5xx o un fallo de red es un 502.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        status=exc.response.status_code
+        try:
+            body=exc.response.json()
+            detail=body.get('detail', body) if isinstance(body, dict) else body
+        except ValueError:
+            detail=exc.response.text[:500]
+        return HTTPException(status if 400 <= status < 500 else 502, detail)
+    return HTTPException(502, f'Tool unavailable: {type(exc).__name__}')
 
 class ChatRequest(BaseModel):
     message: str
@@ -51,8 +71,10 @@ def health(): return {'ok': True, 'service': 'agent-api'}
 
 @app.get('/downloads/{name}')
 def proxy_download(name: str):
-    path=Path('/app/storage/converted')/name
-    if not path.exists(): raise HTTPException(404,'Not found')
+    # Mismas reglas que mcp_docs: solo los ficheros que genera la tool.
+    if not re.fullmatch(r'[0-9a-f]{32}\.md', name): raise HTTPException(404,'Not found')
+    path=STORAGE/name
+    if path.is_symlink() or not path.is_file(): raise HTTPException(404,'Not found')
     return FileResponse(path, media_type='text/markdown', filename=name)
 
 @app.post('/chat')
@@ -62,8 +84,11 @@ async def chat(req: ChatRequest):
         if not wants_weather:
             return {'intent':'unknown','answer':'Adjunta un documento en /documents/convert o pregunta por meteorología, por ejemplo: ¿Qué tiempo hará en Terrassa?'}
         location=req.location or infer_location(req.message)
-        async with httpx.AsyncClient(timeout=30) as client:
-            r=await client.post(f'{WEATHER}/tools/weather_forecast', json={'location':location,'days':req.days}); r.raise_for_status(); data=r.json()
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                r=await client.post(f'{WEATHER}/tools/weather_forecast', json={'location':location,'days':req.days}); r.raise_for_status(); data=r.json()
+        except httpx.HTTPError as exc:
+            raise upstream_error(exc) from exc
         d=data['forecast']['daily']; c=data['forecast'].get('current',{})
         lines=[f"Meteorología para {data['location']['name']} ({data['location']['country']}).", f"Ahora: {c.get('temperature_2m')} °C, viento {c.get('wind_speed_10m')} km/h."]
         for i,date in enumerate(d['time']):
@@ -75,8 +100,11 @@ async def chat(req: ChatRequest):
 async def convert_document(file: UploadFile=File(...), instruction: str=Form('Convierte este documento a markdown')):
     with tracer.start_as_current_span('session.start'):
         files={'file':(file.filename, await file.read(), file.content_type or 'application/octet-stream')}
-        async with httpx.AsyncClient(timeout=60) as client:
-            r=await client.post(f'{DOCS}/tools/convert_to_markdown', files=files); r.raise_for_status(); data=r.json()
+        try:
+            async with httpx.AsyncClient(timeout=60) as client:
+                r=await client.post(f'{DOCS}/tools/convert_to_markdown', files=files); r.raise_for_status(); data=r.json()
+        except httpx.HTTPError as exc:
+            raise upstream_error(exc) from exc
         download_url=f"{PUBLIC}{data['download_path']}"
         summary=agent.complete(f"Documento convertido a Markdown. Archivo: {data['filename']}. URL: {download_url}")
         return {'intent':'document_conversion','tool':'convert_to_markdown','model_provider':agent.provider,'model_id':agent.model_id,'answer':summary,'download_url':download_url,'markdown_preview':data['markdown_preview']}
