@@ -1,0 +1,16 @@
+# Configuración de ruff (la ejecuta el job de lint del CI compartido).
+#
+# Hasta la adopción del workflow reutilizable, `ruff check` era informativo
+# (continue-on-error) y el código no pasaba estas reglas. Para que el lint sea
+# bloqueante sin tocar el código se ignoran solo las que fallan hoy; el resto
+# de reglas por defecto de ruff sí se exigen. Al limpiar el código
+# (`ruff check --fix` resuelve I001 y F401), elimina la regla de esta lista.
+[lint]
+ignore = [
+  "I001",   # import block un-sorted (los tres main.py)
+  "B008",   # `File()` como valor por defecto: patrón idiomático de FastAPI
+  "BLE001", # catch-all `except Exception` en agent_api/app/main.py
+]
+
+[lint.per-file-ignores]
+"mcp_docs/app/main.py" = ["F401"] # `BeautifulSoup` importado sin usar
