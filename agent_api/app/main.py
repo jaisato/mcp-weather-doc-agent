@@ -1,13 +1,16 @@
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from fastapi.responses import FileResponse
-from pydantic import BaseModel
+import os
+import re
 from pathlib import Path
-import os, httpx, re
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from pydantic import BaseModel
 
 provider=TracerProvider(); trace.set_tracer_provider(provider)
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=os.getenv('OTEL_EXPORTER_OTLP_ENDPOINT','http://localhost:4318')+'/v1/traces')))
@@ -52,7 +55,7 @@ class Agent:
             try:
                 from transformers import pipeline
                 self.pipe=pipeline('text2text-generation', model=self.model_id)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  # proveedor HF opcional: si no carga (dependencia, descarga...), se usa mock
                 print(f'HF disabled, fallback mock: {e}')
                 self.provider='mock'
     def complete(self, prompt:str) -> str:
