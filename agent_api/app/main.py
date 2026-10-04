@@ -55,7 +55,7 @@ class Agent:
             try:
                 from transformers import pipeline
                 self.pipe=pipeline('text2text-generation', model=self.model_id)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001  # proveedor HF opcional: si no carga (dependencia, descarga...), se usa mock
                 print(f'HF disabled, fallback mock: {e}')
                 self.provider='mock'
     def complete(self, prompt:str) -> str:

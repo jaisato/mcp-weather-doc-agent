@@ -22,9 +22,12 @@ jobs:
       install-command: >-
         pip install -r agent_api/requirements.txt -r mcp_docs/requirements.txt
         -r mcp_weather/requirements.txt ruff==0.16.10
+      # Lint bloqueante con las reglas por defecto de ruff, sin ignores globales
+      # (ruff.toml solo declara los marcadores de FastAPI para B008); las
+      # excepciones puntuales van como `# noqa` con su motivo.
       ruff-paths: .
       # El CI anterior solo ejecutaba `ruff check` (informativo); el formato no
-      # se comprobaba y el repo no lo pasa. Las reglas del baseline, en ruff.toml.
+      # se comprobaba y el repo no lo pasa.
       ruff-format: false
       # tests/test_smoke.py necesita la pila de docker compose en localhost:8000;
       # se excluye aquí y se ejecuta en local con `docker compose up` (ver README).
