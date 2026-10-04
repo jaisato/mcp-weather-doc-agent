@@ -1,17 +1,20 @@
-from fastapi import FastAPI, UploadFile, File, HTTPException
-from fastapi.responses import FileResponse
+import os
+import re
+import shutil
+import tempfile
 from pathlib import Path
 from uuid import uuid4
-import os, shutil, re, tempfile
-from markdownify import markdownify as md
-from bs4 import BeautifulSoup
-from pypdf import PdfReader
+
 from docx import Document
+from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from markdownify import markdownify as md
 from opentelemetry import trace
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from pypdf import PdfReader
 
 provider=TracerProvider(); trace.set_tracer_provider(provider)
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=os.getenv('OTEL_EXPORTER_OTLP_ENDPOINT','http://localhost:4318')+'/v1/traces')))
