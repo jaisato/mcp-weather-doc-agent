@@ -68,6 +68,8 @@ Por defecto `LLM_PROVIDER=mock` para que funcione rápido en CPU. Para probar Hu
 LLM_PROVIDER=hf HF_MODEL_ID=google/flan-t5-small docker compose -f docker-compose.wsl2.yml up --build
 ```
 
+`LLM_PROVIDER` se pasa también como argumento de build: `transformers` y `torch` solo se instalan en la imagen de `agent-api` con `LLM_PROVIDER=hf` (con `--build`); la imagen por defecto (`mock`) no los incluye. Todos los puertos del compose se publican solo en `127.0.0.1`.
+
 Para producción o GPU, sustituye el modelo por uno más potente o usa un endpoint externo. El agente conserva el contrato de API.
 
 ## Tests smoke

@@ -1,25 +1,30 @@
 services:
   agent-api:
-    build: { context: ./agent_api }
-    ports: ["8000:8000"]
+    build:
+      context: ./agent_api
+      # Las dependencias de Hugging Face (transformers + torch) solo se instalan
+      # en la imagen cuando se pide el proveedor hf.
+      args:
+        LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+    ports: ["127.0.0.1:8000:8000"]
     environment:
       MCP_WEATHER_URL: http://mcp-weather:8001
       MCP_DOCS_URL: http://mcp-docs:8002
-      LLM_PROVIDER: mock
-      HF_MODEL_ID: google/flan-t5-small
+      LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+      HF_MODEL_ID: ${HF_MODEL_ID:-google/flan-t5-small}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
-      PUBLIC_BASE_URL: http://localhost:8000
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
     volumes:
       - ./storage:/app/storage
     depends_on: [mcp-weather, mcp-docs, otel-collector]
   mcp-weather:
     build: { context: ./mcp_weather }
-    ports: ["8001:8001"]
+    ports: ["127.0.0.1:8001:8001"]
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   mcp-docs:
     build: { context: ./mcp_docs }
-    ports: ["8002:8002"]
+    ports: ["127.0.0.1:8002:8002"]
     environment:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     volumes:
@@ -29,4 +34,4 @@ services:
     command: ["--config=/etc/otelcol/config.yaml"]
     volumes:
       - ./otel/otel-collector.yaml:/etc/otelcol/config.yaml:ro
-    ports: ["4318:4318", "8889:8889"]
+    ports: ["127.0.0.1:4318:4318", "127.0.0.1:8889:8889"]
