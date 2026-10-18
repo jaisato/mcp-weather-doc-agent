@@ -35,9 +35,11 @@ def test_unsupported_upload_leaves_no_files(service):
     assert list(module.STORAGE.iterdir()) == []
 
 
-def test_failed_conversion_removes_temporary_source(service):
+@pytest.mark.parametrize("filename", ["bad.pdf", "bad.docx"])
+def test_failed_conversion_is_422_and_removes_temporary_source(service, filename):
     module, client = service
-    assert client.post("/tools/convert_to_markdown", files={"file": ("bad.pdf", b"invalid")}).status_code == 500
+    response = client.post("/tools/convert_to_markdown", files={"file": (filename, b"invalid")})
+    assert response.status_code == 422
     assert list(module.STORAGE.iterdir()) == []
 
 

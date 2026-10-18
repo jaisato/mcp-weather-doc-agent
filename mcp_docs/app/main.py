@@ -33,11 +33,11 @@ def manifest():
 def to_markdown(path: Path, filename: str) -> str:
     ext=path.suffix.lower()
     if ext in ['.md','.markdown']:
-        return path.read_text(errors='ignore')
+        return path.read_text(encoding='utf-8', errors='ignore')
     if ext == '.txt':
-        return '# Documento convertido\n\n' + path.read_text(errors='ignore')
+        return '# Documento convertido\n\n' + path.read_text(encoding='utf-8', errors='ignore')
     if ext in ['.html','.htm']:
-        return md(path.read_text(errors='ignore'))
+        return md(path.read_text(encoding='utf-8', errors='ignore'))
     if ext == '.pdf':
         reader=PdfReader(str(path)); text='\n\n'.join((p.extract_text() or '') for p in reader.pages)
         return f'# {filename}\n\n' + text
@@ -60,7 +60,14 @@ async def convert_to_markdown(file: UploadFile=File(...)):
             original = Path(temporary) / ("source" + extension)
             with original.open("wb") as output:
                 shutil.copyfileobj(file.file, output)
-            markdown = to_markdown(original, filename)
+            try:
+                markdown = to_markdown(original, filename)
+            except HTTPException:
+                raise
+            except Exception as exc:  # pypdf/python-docx/zipfile lanzan tipos dispares ante un fichero corrupto
+                # Un PDF o DOCX ilegible es un error de la entrada, no de la tool:
+                # con un 500 el agente lo traducia a 502 "tool caida".
+                raise HTTPException(422, f"Could not parse {extension} file") from exc
         out = STORAGE / f"{job}.md"
         out.write_text(markdown, encoding="utf-8")
         return {"job_id": job, "filename": filename, "markdown_preview": markdown[:1000],
