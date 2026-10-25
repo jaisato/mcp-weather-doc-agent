@@ -102,6 +102,7 @@ def convert_to_markdown_mcp(filename: str, content: str) -> dict[str, str]:
     return {
         "job_id": job,
         "filename": clean_name,
+        "markdown": markdown,
         "markdown_preview": markdown[:1000],
         "download_path": f"/downloads/{job}.md",
     }
