@@ -1,6 +1,5 @@
 import os
 import re
-import shutil
 import tempfile
 from pathlib import Path
 from uuid import uuid4
@@ -23,6 +22,9 @@ tracer=trace.get_tracer('mcp-docs')
 app=FastAPI(title='MCP Document Converter Tool')
 FastAPIInstrumentor.instrument_app(app)
 STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted')).resolve(); STORAGE.mkdir(parents=True, exist_ok=True)
+# Tamaño máximo de un documento subido (bytes). Sin límite, una subida enorme
+# llenaba el disco del volumen compartido antes de intentar convertirla.
+MAX_UPLOAD_BYTES=int(os.getenv('MAX_UPLOAD_BYTES', str(20 * 1024 * 1024)))
 
 @app.get('/health')
 def health(): return {'ok': True, 'service': 'mcp-docs'}
@@ -60,7 +62,12 @@ async def convert_to_markdown(file: UploadFile=File(...)):
         with tempfile.TemporaryDirectory(prefix=job + "_", dir=STORAGE) as temporary:
             original = Path(temporary) / ("source" + extension)
             with original.open("wb") as output:
-                shutil.copyfileobj(file.file, output)
+                copied = 0
+                while chunk := file.file.read(1024 * 1024):
+                    copied += len(chunk)
+                    if copied > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, f"File too large (max {MAX_UPLOAD_BYTES} bytes)")
+                    output.write(chunk)
             try:
                 markdown = to_markdown(original, filename)
             except HTTPException:
@@ -92,6 +99,8 @@ def convert_to_markdown_mcp(filename: str, content: str) -> dict[str, str]:
     extension = Path(clean_name).suffix.lower()
     if extension not in {".md", ".markdown", ".txt", ".html", ".htm"}:
         raise ValueError(f"Unsupported inline file extension: {extension}")
+    if len(content.encode("utf-8")) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"Content too large (max {MAX_UPLOAD_BYTES} bytes)")
     job = uuid4().hex
     with tempfile.TemporaryDirectory(prefix=job + "_", dir=STORAGE) as temporary:
         original = Path(temporary) / ("source" + extension)

@@ -67,3 +67,25 @@ def test_fastmcp_docs_server_exposes_and_executes_tool(service):
     assert content
     assert "Texto de prueba MCP" in content[0].text
     assert "x" * 1100 in content[0].text
+
+
+def test_oversized_upload_is_413_and_leaves_no_files(service, monkeypatch):
+    module, client = service
+    monkeypatch.setattr(module, "MAX_UPLOAD_BYTES", 10)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("big.txt", b"x" * 11, "text/plain")})
+    assert response.status_code == 413
+    assert list(module.STORAGE.iterdir()) == []
+    ok = client.post("/tools/convert_to_markdown", files={"file": ("ok.txt", b"x" * 10, "text/plain")})
+    assert ok.status_code == 200
+
+
+def test_fastmcp_rejects_oversized_inline_content(service, monkeypatch):
+    import asyncio
+
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    module, _ = service
+    monkeypatch.setattr(module, "MAX_UPLOAD_BYTES", 10)
+    with pytest.raises(ToolError):
+        asyncio.run(module.mcp.call_tool("convert_to_markdown", {"filename": "a.txt", "content": "x" * 11}))
+    assert list(module.STORAGE.iterdir()) == []

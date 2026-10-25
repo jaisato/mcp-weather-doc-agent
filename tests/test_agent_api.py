@@ -60,3 +60,13 @@ def test_download_solo_ficheros_generados(agent, tmp_path):
     assert client.get("/downloads/" + name).status_code == 200
     assert client.get("/downloads/private.txt").status_code == 404
     assert client.get("/downloads/..").status_code == 404
+
+
+def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypatch):
+    module, client, use = agent
+    monkeypatch.setattr(module, "MAX_UPLOAD_BYTES", 10)
+    calls = []
+    use(lambda req: calls.append(req) or httpx.Response(500))
+    r = client.post("/documents/convert", files={"file": ("big.txt", b"x" * 11)})
+    assert r.status_code == 413
+    assert calls == []

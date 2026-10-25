@@ -97,5 +97,5 @@ En VPS barato puedes ejecutar el mismo compose detrás de Nginx/Caddy y definir 
 
 - La conversión PDF usa extracción de texto, no OCR.
 - No ejecutes archivos subidos; solo se leen/parsing.
-- Añade autenticación y límite de tamaño antes de exponerlo públicamente.
+- Las subidas se limitan a `MAX_UPLOAD_BYTES` (20 MiB por defecto) en `agent-api` y `mcp-docs`; por encima responden 413. Añade autenticación antes de exponerlo públicamente.
 - Open-Meteo free tier es apropiado para prototipos; revisa licencia/condiciones para uso comercial.
