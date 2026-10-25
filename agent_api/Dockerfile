@@ -14,6 +14,6 @@ USER app
 ARG LLM_PROVIDER=mock
 RUN if [ "$LLM_PROVIDER" = "hf" ]; then \
       pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu \
-      && pip install --no-cache-dir transformers==4.43.3; \
+      && pip install --no-cache-dir transformers==4.57.6; \
     fi
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
