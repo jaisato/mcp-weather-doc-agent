@@ -50,3 +50,16 @@ def test_download_rejects_other_files_and_symlinks(service, tmp_path):
     name = "a" * 32 + ".md"
     (module.STORAGE / name).symlink_to(module.STORAGE / "private.txt")
     assert client.get("/downloads/" + name).status_code == 404
+
+
+def test_fastmcp_docs_server_exposes_and_executes_tool(service):
+    import asyncio
+
+    module, _ = service
+    tools = asyncio.run(module.mcp.list_tools())
+    assert any(t.name == "convert_to_markdown" for t in tools)
+    content, _ = asyncio.run(
+        module.mcp.call_tool("convert_to_markdown", {"filename": "nota.txt", "content": "Texto de prueba MCP"})
+    )
+    assert content
+    assert "Texto de prueba MCP" in content[0].text
