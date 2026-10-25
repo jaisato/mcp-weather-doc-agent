@@ -2,6 +2,7 @@ import os
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from mcp.server.fastmcp import FastMCP
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -41,3 +42,15 @@ async def weather_forecast(req: WeatherRequest):
         async with httpx.AsyncClient(timeout=20) as client:
             r=await client.get('https://api.open-meteo.com/v1/forecast', params=params); r.raise_for_status(); forecast=r.json()
         return {'location':{'name':loc.get('name'),'country':loc.get('country'),'latitude':loc['latitude'],'longitude':loc['longitude']},'forecast':forecast,'source':'Open-Meteo'}
+
+
+mcp = FastMCP("mcp-weather")
+
+
+@mcp.tool(name="weather_forecast", description="Forecast by city using Open-Meteo")
+async def weather_forecast_mcp(location: str, days: int = 3) -> dict:
+    return await weather_forecast(WeatherRequest(location=location, days=days))
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")

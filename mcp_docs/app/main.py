@@ -9,6 +9,7 @@ from docx import Document
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from markdownify import markdownify as md
+from mcp.server.fastmcp import FastMCP
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -80,3 +81,31 @@ def download(name: str):
     path=STORAGE/name
     if path.is_symlink() or not path.is_file(): raise HTTPException(404,'Not found')
     return FileResponse(path, media_type='text/markdown', filename=name)
+
+
+mcp = FastMCP("mcp-docs")
+
+
+@mcp.tool(name="convert_to_markdown", description="Convert inline text/HTML/Markdown content to stored Markdown")
+def convert_to_markdown_mcp(filename: str, content: str) -> dict[str, str]:
+    clean_name = (filename or "document.txt").replace("\\", "/").rsplit("/", 1)[-1]
+    extension = Path(clean_name).suffix.lower()
+    if extension not in {".md", ".markdown", ".txt", ".html", ".htm"}:
+        raise ValueError(f"Unsupported inline file extension: {extension}")
+    job = uuid4().hex
+    with tempfile.TemporaryDirectory(prefix=job + "_", dir=STORAGE) as temporary:
+        original = Path(temporary) / ("source" + extension)
+        original.write_text(content, encoding="utf-8")
+        markdown = to_markdown(original, clean_name)
+    out = STORAGE / f"{job}.md"
+    out.write_text(markdown, encoding="utf-8")
+    return {
+        "job_id": job,
+        "filename": clean_name,
+        "markdown_preview": markdown[:1000],
+        "download_path": f"/downloads/{job}.md",
+    }
+
+
+if __name__ == "__main__":
+    mcp.run(transport="stdio")
