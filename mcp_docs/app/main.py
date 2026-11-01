@@ -51,8 +51,12 @@ def to_markdown(path: Path, filename: str) -> str:
         return f'# {filename}\n\n' + '\n\n'.join(parts)
     raise HTTPException(400, f'Unsupported file extension: {ext}')
 
+# Endpoint síncrono a propósito: la copia del fichero y el parseo con pypdf o
+# python-docx son E/S y CPU bloqueantes. Como `async def` se ejecutaban en el
+# bucle de eventos y un PDF grande dejaba al servicio sin atender /health ni
+# otras peticiones; con `def` FastAPI lo lleva al threadpool.
 @app.post('/tools/convert_to_markdown')
-async def convert_to_markdown(file: UploadFile=File(...)):
+def convert_to_markdown(file: UploadFile=File(...)):
     with tracer.start_as_current_span('tool.invoke', attributes={'tool.name':'convert_to_markdown','mcp.service':'docs'}):
         filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
         extension = Path(filename).suffix.lower()

@@ -69,7 +69,9 @@ class Agent:
 agent=Agent()
 
 def infer_location(text: str) -> str:
-    m=re.search(r'(?:en|de|para)\s+([A-ZÁÉÍÓÚÑa-záéíóúñüÜ\s-]{3,})', text)
+    # \b: sin él "en"/"de" casaban al final de otra palabra ("puede llover en
+    # Bilbao" daba la ubicación "llover en Bilbao").
+    m=re.search(r'\b(?:en|de|para)\s+([A-ZÁÉÍÓÚÑa-záéíóúñüÜ\s-]{3,})', text)
     return (m.group(1).strip(' ?.!,') if m else text.strip()) or 'Madrid'
 
 @app.get('/health')

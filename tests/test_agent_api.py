@@ -70,3 +70,16 @@ def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypat
     r = client.post("/documents/convert", files={"file": ("big.txt", b"x" * 11)})
     assert r.status_code == 413
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("¿Qué tiempo hará en Terrassa?", "Terrassa"),
+        ("Puede llover en Bilbao", "Bilbao"),
+        ("Previsión para Sevilla", "Sevilla"),
+    ],
+)
+def test_infer_location(agent, message, expected):
+    module, _, _ = agent
+    assert module.infer_location(message) == expected
