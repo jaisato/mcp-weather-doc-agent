@@ -89,3 +89,12 @@ def test_fastmcp_rejects_oversized_inline_content(service, monkeypatch):
     with pytest.raises(ToolError):
         asyncio.run(module.mcp.call_tool("convert_to_markdown", {"filename": "a.txt", "content": "x" * 11}))
     assert list(module.STORAGE.iterdir()) == []
+
+
+def test_upload_endpoint_does_not_block_the_event_loop(service):
+    import inspect
+
+    module, _ = service
+    # pypdf/python-docx y la copia del fichero son bloqueantes: el endpoint debe
+    # ser síncrono para que FastAPI lo ejecute en el threadpool.
+    assert not inspect.iscoroutinefunction(module.convert_to_markdown)
