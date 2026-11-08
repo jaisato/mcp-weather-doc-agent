@@ -98,3 +98,71 @@ def test_upload_endpoint_does_not_block_the_event_loop(service):
     # pypdf/python-docx y la copia del fichero son bloqueantes: el endpoint debe
     # ser síncrono para que FastAPI lo ejecute en el threadpool.
     assert not inspect.iscoroutinefunction(module.convert_to_markdown)
+
+
+def _docx_bytes(*paragraphs: str) -> bytes:
+    import io
+
+    from docx import Document
+
+    document = Document()
+    for text in paragraphs:
+        document.add_paragraph(text)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _pdf_bytes(pages: int) -> bytes:
+    import io
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_docx_is_converted(service):
+    _, client = service
+    response = client.post("/tools/convert_to_markdown", files={"file": ("nota.docx", _docx_bytes("Hola", "Mundo"))})
+    assert response.status_code == 200
+    assert "Hola\n\nMundo" in response.json()["markdown_preview"]
+
+
+def test_docx_that_expands_past_the_limit_is_413_before_parsing(service, monkeypatch):
+    # Un ZIP pequeño puede declarar cientos de MB de XML: se mira lo declarado
+    # antes de que python-docx lo descomprima en memoria.
+    module, client = service
+    payload = _docx_bytes("a" * 300_000)
+    assert len(payload) < 100_000  # se comprime muy bien: es la gracia del ataque
+    monkeypatch.setattr(module, "MAX_DOCX_UNCOMPRESSED_BYTES", 200_000)
+
+    def must_not_parse(*_args, **_kwargs):
+        raise AssertionError("python-docx no debe llegar a abrir el fichero")
+
+    monkeypatch.setattr(module, "Document", must_not_parse)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("bomba.docx", payload)})
+    assert response.status_code == 413
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_docx_text_past_the_extraction_limit_is_413(service, monkeypatch):
+    module, client = service
+    monkeypatch.setattr(module, "MAX_EXTRACTED_CHARS", 10)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("largo.docx", _docx_bytes("12345678", "12345678"))})
+    assert response.status_code == 413
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_pdf_with_too_many_pages_is_413(service, monkeypatch):
+    module, client = service
+    monkeypatch.setattr(module, "MAX_PDF_PAGES", 1)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("paginas.pdf", _pdf_bytes(2))})
+    assert response.status_code == 413
+    assert list(module.STORAGE.iterdir()) == []
+    monkeypatch.setattr(module, "MAX_PDF_PAGES", 2)
+    assert client.post("/tools/convert_to_markdown", files={"file": ("paginas.pdf", _pdf_bytes(2))}).status_code == 200

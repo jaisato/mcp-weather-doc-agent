@@ -1,6 +1,7 @@
 import os
 import re
 import tempfile
+import zipfile
 from pathlib import Path
 from uuid import uuid4
 
@@ -25,6 +26,15 @@ STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted')).resolve(); STOR
 # Tamaño máximo de un documento subido (bytes). Sin límite, una subida enorme
 # llenaba el disco del volumen compartido antes de intentar convertirla.
 MAX_UPLOAD_BYTES=int(os.getenv('MAX_UPLOAD_BYTES', str(20 * 1024 * 1024)))
+# Un DOCX es un ZIP y python-docx descomprime todas sus partes en memoria: un
+# fichero de 250 KB puede declarar 200 MB de XML (430 MB de RSS medidos) y los
+# 20 MB que admite la subida, decenas de GB. zipfile no entrega nunca más bytes
+# de los que declara cada entrada, así que basta con sumar lo declarado.
+MAX_DOCX_UNCOMPRESSED_BYTES=int(os.getenv('MAX_DOCX_UNCOMPRESSED_BYTES', str(100 * 1024 * 1024)))
+# Un PDF también se expande: pypdf acota cada stream a 75 MB, pero no cuántos hay.
+MAX_PDF_PAGES=int(os.getenv('MAX_PDF_PAGES', '2000'))
+# Texto extraído de un PDF o DOCX: no más del que admitiría una subida en texto plano.
+MAX_EXTRACTED_CHARS=int(os.getenv('MAX_EXTRACTED_CHARS', str(MAX_UPLOAD_BYTES)))
 
 @app.get('/health')
 def health(): return {'ok': True, 'service': 'mcp-docs'}
@@ -42,14 +52,34 @@ def to_markdown(path: Path, filename: str) -> str:
     if ext in ['.html','.htm']:
         return md(path.read_text(encoding='utf-8', errors='ignore'))
     if ext == '.pdf':
-        reader=PdfReader(str(path)); text='\n\n'.join((p.extract_text() or '') for p in reader.pages)
-        return f'# {filename}\n\n' + text
+        reader=PdfReader(str(path))
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise HTTPException(413, f'PDF has more than {MAX_PDF_PAGES} pages')
+        return f'# {filename}\n\n' + '\n\n'.join(_bounded((p.extract_text() or '') for p in reader.pages))
     if ext == '.docx':
-        doc=Document(str(path)); parts=[]
-        for p in doc.paragraphs:
-            if p.text.strip(): parts.append(p.text.strip())
-        return f'# {filename}\n\n' + '\n\n'.join(parts)
+        _check_docx_expansion(path)
+        doc=Document(str(path))
+        paragraphs=(p.text.strip() for p in doc.paragraphs)
+        return f'# {filename}\n\n' + '\n\n'.join(_bounded(text for text in paragraphs if text))
     raise HTTPException(400, f'Unsupported file extension: {ext}')
+
+
+def _check_docx_expansion(path: Path) -> None:
+    """413 si las entradas del ZIP declaran más de MAX_DOCX_UNCOMPRESSED_BYTES."""
+    with zipfile.ZipFile(path) as archive:
+        declared=sum(info.file_size for info in archive.infolist())
+    if declared > MAX_DOCX_UNCOMPRESSED_BYTES:
+        raise HTTPException(413, f'DOCX expands to more than {MAX_DOCX_UNCOMPRESSED_BYTES} bytes')
+
+
+def _bounded(texts):
+    """Los textos tal cual, con 413 en cuanto su suma pasa de MAX_EXTRACTED_CHARS."""
+    total=0
+    for text in texts:
+        total+=len(text)
+        if total > MAX_EXTRACTED_CHARS:
+            raise HTTPException(413, f'Extracted text exceeds {MAX_EXTRACTED_CHARS} characters')
+        yield text
 
 # Endpoint síncrono a propósito: la copia del fichero y el parseo con pypdf o
 # python-docx son E/S y CPU bloqueantes. Como `async def` se ejecutaban en el
