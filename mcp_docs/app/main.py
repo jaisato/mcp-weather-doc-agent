@@ -5,6 +5,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
+import anyio
 from docx import Document
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -128,7 +129,20 @@ mcp = FastMCP("mcp-docs")
 
 
 @mcp.tool(name="convert_to_markdown", description="Convert inline text/HTML/Markdown content to stored Markdown")
-def convert_to_markdown_mcp(filename: str, content: str) -> dict[str, str]:
+async def convert_to_markdown_mcp(filename: str, content: str) -> dict[str, str]:
+    # FastMCP 1.x ejecuta las tools síncronas en el propio bucle de eventos: pasar
+    # 20 MB de HTML por markdownify dejaba al servidor sin atender pings ni
+    # cancelaciones. Mismo motivo por el que el endpoint HTTP es síncrono.
+    try:
+        return await anyio.to_thread.run_sync(_convert_inline, filename, content)
+    except ValueError:
+        raise
+    except Exception as exc:
+        # FastMCP devuelve str(exc) al cliente y un fallo de E/S lleva la ruta de STORAGE.
+        raise RuntimeError("Internal error while converting the document") from exc
+
+
+def _convert_inline(filename: str, content: str) -> dict[str, str]:
     clean_name = (filename or "document.txt").replace("\\", "/").rsplit("/", 1)[-1]
     extension = Path(clean_name).suffix.lower()
     if extension not in {".md", ".markdown", ".txt", ".html", ".htm"}:

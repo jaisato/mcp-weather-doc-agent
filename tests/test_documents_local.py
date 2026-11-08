@@ -166,3 +166,22 @@ def test_pdf_with_too_many_pages_is_413(service, monkeypatch):
     assert list(module.STORAGE.iterdir()) == []
     monkeypatch.setattr(module, "MAX_PDF_PAGES", 2)
     assert client.post("/tools/convert_to_markdown", files={"file": ("paginas.pdf", _pdf_bytes(2))}).status_code == 200
+
+
+def test_fastmcp_tool_runs_off_the_event_loop_and_hides_internal_errors(service, monkeypatch):
+    import asyncio
+    import inspect
+
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    module, _ = service
+    assert inspect.iscoroutinefunction(module.convert_to_markdown_mcp)
+
+    def broken(path, filename):
+        raise PermissionError(f"[Errno 13] Permission denied: '{module.STORAGE}/x.md'")
+
+    monkeypatch.setattr(module, "to_markdown", broken)
+    with pytest.raises(ToolError) as excinfo:
+        asyncio.run(module.mcp.call_tool("convert_to_markdown", {"filename": "a.txt", "content": "hola"}))
+    assert str(module.STORAGE) not in str(excinfo.value)
+    assert "Internal error" in str(excinfo.value)
