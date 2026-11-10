@@ -155,6 +155,37 @@ def test_docx_text_past_the_extraction_limit_is_413(service, monkeypatch):
     assert list(module.STORAGE.iterdir()) == []
 
 
+def test_extraction_limit_counts_the_separators_between_items(service, monkeypatch):
+    # Los párrafos y las páginas se unen con "\n\n". Sin contar esos separadores, diez párrafos de un carácter
+    # pasaban un tope de 10 caracteres y se guardaban 28.
+    import io
+
+    from pypdf import PdfReader
+
+    module, client = service
+    monkeypatch.setattr(module, "MAX_EXTRACTED_CHARS", 10)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("diez.docx", _docx_bytes(*"abcdefghij"))})
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Extracted text exceeds 10 characters"
+    assert list(module.STORAGE.iterdir()) == []
+
+    # Un texto que mide justo el máximo se acepta ("abcd" + "\n\n" + "efgh" son 10 caracteres); con uno más, no.
+    exact = client.post("/tools/convert_to_markdown", files={"file": ("justo.docx", _docx_bytes("abcd", "efgh"))})
+    assert exact.status_code == 200
+    stored = module.STORAGE / (exact.json()["job_id"] + ".md")
+    assert stored.read_text(encoding="utf-8") == "# justo.docx\n\nabcd\n\nefgh"
+    over = client.post("/tools/convert_to_markdown", files={"file": ("pasa.docx", _docx_bytes("abcd", "efghi"))})
+    assert over.status_code == 413
+
+    # Lo mismo entre las páginas de un PDF.
+    pdf = _pdf_document(3, b"BT /F1 12 Tf 72 720 Td (Hola PDF) Tj ET")
+    length = len("\n\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(pdf)).pages))
+    monkeypatch.setattr(module, "MAX_EXTRACTED_CHARS", length)
+    assert client.post("/tools/convert_to_markdown", files={"file": ("justo.pdf", pdf)}).status_code == 200
+    monkeypatch.setattr(module, "MAX_EXTRACTED_CHARS", length - 1)
+    assert client.post("/tools/convert_to_markdown", files={"file": ("pasa.pdf", pdf)}).status_code == 413
+
+
 def test_pdf_with_too_many_pages_is_413(service, monkeypatch):
     module, client = service
     monkeypatch.setattr(module, "MAX_PDF_PAGES", 1)

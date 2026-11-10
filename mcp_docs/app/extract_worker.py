@@ -21,11 +21,16 @@ class Rejected(Exception):
     """El documento pasa de alguno de los topes."""
 
 
+SEPARATOR = "\n\n"  # entre párrafos y entre páginas
+
+
 def bounded(texts, max_chars):
-    """Los textos tal cual, hasta que su suma pasa de ``max_chars``."""
+    """Los textos tal cual, hasta que unidos con ``SEPARATOR`` pasarían de ``max_chars``."""
     total = 0
-    for text in texts:
-        total += len(text)
+    for index, text in enumerate(texts):
+        # El separador que precede a cada texto menos al primero también se guarda: sin contarlo, diez
+        # párrafos de un carácter pasaban un tope de 10 y salían 28.
+        total += len(text) + (len(SEPARATOR) if index else 0)
         if total > max_chars:
             raise Rejected(f"Extracted text exceeds {max_chars} characters")
         yield text
@@ -88,7 +93,7 @@ def main(kind, path, memory, cpu_seconds, max_chars, max_pages, max_docx_bytes):
     resource.setrlimit(resource.RLIMIT_CPU, (int(cpu_seconds), int(cpu_seconds)))
     try:
         texts = pdf_texts(path, int(max_pages)) if kind == "pdf" else docx_texts(path, int(max_docx_bytes))
-        data = "\n\n".join(bounded(texts, int(max_chars))).encode("utf-8", "surrogatepass")
+        data = SEPARATOR.join(bounded(texts, int(max_chars))).encode("utf-8", "surrogatepass")
     except Rejected as exc:
         sys.stdout.buffer.write(str(exc).encode())
         return REJECTED
