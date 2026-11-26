@@ -38,7 +38,8 @@ MAX_PDF_PAGES=int(os.getenv('MAX_PDF_PAGES', '2000'))
 MAX_EXTRACTED_CHARS=int(os.getenv('MAX_EXTRACTED_CHARS', str(MAX_UPLOAD_BYTES)))
 # El HTML pasa por el mismo proceso: markdownify 0.14.1 era cuadrático con HTML corriente (1 MB 4,4 s, 4 MB 46 s;
 # los 20 MB que admite la subida, minutos) y BeautifulSoup ocupa unas 50 veces el documento (20 MB, ~1 GB), todo
-# en un hilo de este servicio y sin tope de memoria; 42 KB de citas anidadas daban 8 s y 6 MB de Markdown.
+# en un hilo de este servicio y sin tope de memoria; 42 KB de citas anidadas daban 8 s y 6 MB de Markdown. La 1.2
+# es lineal (20 MB, 26 s) pero la memoria y la amplificación siguen ahí.
 # Esos topes no bastan, porque lo que cuesta un documento no depende de su tamaño: un DOCX de 41 KB con 874 000
 # párrafos vacíos (5,8 MiB declarados) son 8 s de CPU y 395 MB, con 10 millones (123 KB) no acaba en 90 s, y un
 # PDF de 43 KB cuyas 200 páginas comparten un flujo de contenido de 2 MiB, tampoco. Un hilo no se puede matar,

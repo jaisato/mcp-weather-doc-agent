@@ -308,7 +308,10 @@ def test_small_documents_that_are_expensive_to_parse_are_cut_off(service, monkey
     import time
 
     module, client = service
-    payload = _docx_with_empty_paragraphs(1_000_000) if name.endswith(".docx") else _pdf_document(8, b"q Q " * 500_000)
+    # El PDF: 8 páginas que comparten 60 000 operadores de texto, ~16 s con pypdf 6.21 y con 7.1 (el
+    # «q Q» repetido que se usaba antes es barato desde pypdf 7).
+    pdf = _pdf_document(8, b"BT /F1 12 Tf 10 10 Td (x) Tj ET\n" * 60_000)
+    payload = _docx_with_empty_paragraphs(1_000_000) if name.endswith(".docx") else pdf
     assert len(payload) < 100_000
     monkeypatch.setattr(module, "EXTRACT_TIMEOUT_SECONDS", 1.0, raising=False)
     spawned = _record_processes(monkeypatch)
@@ -381,14 +384,15 @@ def test_html_is_converted_in_the_extraction_process_like_markdownify(service, m
 
 
 def test_expensive_html_is_cut_off_by_the_timeout(service, monkeypatch):
-    # 42 KB de citas anidadas: 8 s de CPU y 6 MB de Markdown en un hilo de este servicio que no se podía matar
-    # (y el HTML corriente era cuadrático: 4 MB, 46 s). Ahora el plazo mata al proceso de extracción.
+    # En un hilo de este servicio que no se podía matar: 42 KB de citas anidadas eran 8 s de CPU y 6 MB de
+    # Markdown, y el HTML corriente era cuadrático con markdownify 0.14 (4 MB, 46 s). Aquí, 500 KB de saltos de
+    # línea (5 s con markdownify 0.14, 3,8 s con 1.2): el plazo mata al proceso de extracción.
     import signal
     import time
 
     module, client = service
-    payload = ("<blockquote>" * 400 + "<p>l</p>" * 4000 + "</blockquote>" * 400).encode()
-    assert len(payload) < 50_000
+    payload = ("<p>" + "x<br>" * 100_000 + "</p>").encode()
+    assert len(payload) < 600_000
     monkeypatch.setattr(module, "EXTRACT_TIMEOUT_SECONDS", 1.0, raising=False)
     spawned = _record_processes(monkeypatch)
 
