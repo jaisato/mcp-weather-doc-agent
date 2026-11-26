@@ -11,7 +11,6 @@ from uuid import uuid4
 import anyio
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
-from markdownify import markdownify as md
 from mcp.server.fastmcp import FastMCP
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -37,6 +36,9 @@ MAX_DOCX_UNCOMPRESSED_BYTES=int(os.getenv('MAX_DOCX_UNCOMPRESSED_BYTES', str(100
 MAX_PDF_PAGES=int(os.getenv('MAX_PDF_PAGES', '2000'))
 # Texto extraído de un PDF o DOCX: no más del que admitiría una subida en texto plano.
 MAX_EXTRACTED_CHARS=int(os.getenv('MAX_EXTRACTED_CHARS', str(MAX_UPLOAD_BYTES)))
+# El HTML pasa por el mismo proceso: markdownify 0.14.1 era cuadrático con HTML corriente (1 MB 4,4 s, 4 MB 46 s;
+# los 20 MB que admite la subida, minutos) y BeautifulSoup ocupa unas 50 veces el documento (20 MB, ~1 GB), todo
+# en un hilo de este servicio y sin tope de memoria; 42 KB de citas anidadas daban 8 s y 6 MB de Markdown.
 # Esos topes no bastan, porque lo que cuesta un documento no depende de su tamaño: un DOCX de 41 KB con 874 000
 # párrafos vacíos (5,8 MiB declarados) son 8 s de CPU y 395 MB, con 10 millones (123 KB) no acaba en 90 s, y un
 # PDF de 43 KB cuyas 200 páginas comparten un flujo de contenido de 2 MiB, tampoco. Un hilo no se puede matar,
@@ -65,14 +67,14 @@ def to_markdown(path: Path, filename: str) -> str:
     if ext == '.txt':
         return '# Documento convertido\n\n' + path.read_text(encoding='utf-8', errors='ignore')
     if ext in ['.html','.htm']:
-        return md(path.read_text(encoding='utf-8', errors='ignore'))
+        return _extract('html', path)
     if ext in ('.pdf', '.docx'):
         return f'# {filename}\n\n' + _extract(ext[1:], path)
     raise HTTPException(400, f'Unsupported file extension: {ext}')
 
 
 def _extract(kind: str, path: Path) -> str:
-    """El texto de un PDF o DOCX, extraído por extract_worker.py en un proceso que muere al agotar el plazo.
+    """El texto de un PDF o DOCX (o el Markdown de un HTML), de extract_worker.py en un proceso que muere al agotar el plazo.
 
     413 si el documento pasa de alguno de los topes, incluidos el plazo y la memoria; 503 si todos los procesos
     siguen ocupados durante ese mismo plazo.
@@ -173,7 +175,14 @@ def _convert_inline(filename: str, content: str) -> dict[str, str]:
     with tempfile.TemporaryDirectory(prefix=job + "_", dir=STORAGE) as temporary:
         original = Path(temporary) / ("source" + extension)
         original.write_text(content, encoding="utf-8")
-        markdown = to_markdown(original, clean_name)
+        try:
+            markdown = to_markdown(original, clean_name)
+        except HTTPException as exc:
+            # Topes de la extracción del HTML (413: plazo, memoria, tamaño) o procesos ocupados (503): el
+            # motivo es para el cliente MCP, no un error interno.
+            raise ValueError(str(exc.detail)) from exc
+        except ValueError as exc:
+            raise ValueError(f"Could not parse {extension} content") from exc
     out = STORAGE / f"{job}.md"
     out.write_text(markdown, encoding="utf-8")
     return {
