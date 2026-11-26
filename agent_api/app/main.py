@@ -1,7 +1,9 @@
 import os
 import re
+import threading
 from pathlib import Path
 
+import anyio
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -54,6 +56,8 @@ class Agent:
         self.provider=os.getenv('LLM_PROVIDER','mock')
         self.model_id=os.getenv('HF_MODEL_ID','google/flan-t5-small')
         self.pipe=None
+        # Una generación a la vez: el modelo ya usa todos los núcleos y la pipeline no se comparte entre hilos.
+        self._lock=threading.Lock()
         if self.provider == 'hf':
             try:
                 from transformers import pipeline
@@ -63,10 +67,23 @@ class Agent:
                 self.provider='mock'
     def complete(self, prompt:str) -> str:
         if self.pipe:
-            return self.pipe(prompt, max_new_tokens=180)[0]['generated_text']
+            with self._lock:
+                return self.pipe(prompt, max_new_tokens=180)[0]['generated_text']
         return prompt
 
 agent=Agent()
+
+
+async def complete(prompt: str) -> str:
+    """``agent.complete`` sin bloquear el bucle de eventos.
+
+    Con LLM_PROVIDER=hf la generación de transformers son segundos de CPU, y se llamaba tal cual desde los
+    endpoints ``async def``: mientras generaba, el servicio no atendía /health ni ninguna otra petición. Ahora va
+    a un hilo. En modo mock es inmediato y no hace falta.
+    """
+    if agent.pipe is None:
+        return agent.complete(prompt)
+    return await anyio.to_thread.run_sync(agent.complete, prompt)
 
 def infer_location(text: str) -> str:
     # \b: sin él "en"/"de" casaban al final de otra palabra ("puede llover en
@@ -101,7 +118,7 @@ async def chat(req: ChatRequest):
         lines=[f"Meteorología para {data['location']['name']} ({data['location']['country']}).", f"Ahora: {c.get('temperature_2m')} °C, viento {c.get('wind_speed_10m')} km/h."]
         for i,date in enumerate(d['time']):
             lines.append(f"{date}: {d['temperature_2m_min'][i]}-{d['temperature_2m_max'][i]} °C, precipitación {d['precipitation_sum'][i]} mm, viento máx. {d['wind_speed_10m_max'][i]} km/h.")
-        answer=agent.complete('\n'.join(lines))
+        answer=await complete('\n'.join(lines))
         return {'intent':'weather','tool':'weather_forecast','model_provider':agent.provider,'model_id':agent.model_id,'answer':answer,'raw':data}
 
 @app.post('/documents/convert')
@@ -117,5 +134,5 @@ async def convert_document(file: UploadFile=File(...), instruction: str=Form('Co
         except httpx.HTTPError as exc:
             raise upstream_error(exc) from exc
         download_url=f"{PUBLIC}{data['download_path']}"
-        summary=agent.complete(f"Documento convertido a Markdown. Archivo: {data['filename']}. URL: {download_url}")
+        summary=await complete(f"Documento convertido a Markdown. Archivo: {data['filename']}. URL: {download_url}")
         return {'intent':'document_conversion','tool':'convert_to_markdown','model_provider':agent.provider,'model_id':agent.model_id,'answer':summary,'download_url':download_url,'markdown_preview':data['markdown_preview']}
