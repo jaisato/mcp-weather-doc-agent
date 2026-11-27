@@ -308,7 +308,10 @@ def test_small_documents_that_are_expensive_to_parse_are_cut_off(service, monkey
     import time
 
     module, client = service
-    payload = _docx_with_empty_paragraphs(1_000_000) if name.endswith(".docx") else _pdf_document(8, b"q Q " * 500_000)
+    # El PDF: 8 páginas que comparten 60 000 operadores de texto, ~16 s con pypdf 6.21 y con 7.1 (el
+    # «q Q» repetido que se usaba antes es barato desde pypdf 7).
+    pdf = _pdf_document(8, b"BT /F1 12 Tf 10 10 Td (x) Tj ET\n" * 60_000)
+    payload = _docx_with_empty_paragraphs(1_000_000) if name.endswith(".docx") else pdf
     assert len(payload) < 100_000
     monkeypatch.setattr(module, "EXTRACT_TIMEOUT_SECONDS", 1.0, raising=False)
     spawned = _record_processes(monkeypatch)
@@ -356,3 +359,74 @@ def test_conversion_waits_for_a_free_extraction_process_and_then_answers_503(ser
     response = client.post("/tools/convert_to_markdown", files={"file": ("nota.docx", _docx_bytes("Hola"))})
     assert response.status_code == 503
     assert list(module.STORAGE.iterdir()) == []
+
+
+HTML_SAMPLE = (
+    "<html><body><h1>Informe</h1><p>Texto con <b>negrita</b>, un "
+    '<a href="https://example.com/x">enlace</a> y una lista:</p><ul><li>uno</li><li>dos</li></ul>'
+    "<blockquote><p>cita</p></blockquote></body></html>"
+)
+
+
+@pytest.mark.parametrize("name", ["nota.html", "nota.htm"])
+def test_html_is_converted_in_the_extraction_process_like_markdownify(service, monkeypatch, name):
+    # El HTML va ahora al proceso de extracción (con plazo y tope de memoria): el Markdown es el mismo que daba
+    # markdownify en el propio servicio.
+    from markdownify import markdownify
+
+    module, client = service
+    spawned = _record_processes(monkeypatch)
+    response = client.post("/tools/convert_to_markdown", files={"file": (name, HTML_SAMPLE.encode())})
+    assert response.status_code == 200, response.text
+    stored = module.STORAGE / (response.json()["job_id"] + ".md")
+    assert stored.read_text(encoding="utf-8") == markdownify(HTML_SAMPLE)
+    assert [process.returncode for process in spawned] == [0]
+
+
+def test_expensive_html_is_cut_off_by_the_timeout(service, monkeypatch):
+    # En un hilo de este servicio que no se podía matar: 42 KB de citas anidadas eran 8 s de CPU y 6 MB de
+    # Markdown, y el HTML corriente era cuadrático con markdownify 0.14 (4 MB, 46 s). Aquí, 500 KB de saltos de
+    # línea (5 s con markdownify 0.14, 3,8 s con 1.2): el plazo mata al proceso de extracción.
+    import signal
+    import time
+
+    module, client = service
+    payload = ("<p>" + "x<br>" * 100_000 + "</p>").encode()
+    assert len(payload) < 600_000
+    monkeypatch.setattr(module, "EXTRACT_TIMEOUT_SECONDS", 1.0, raising=False)
+    spawned = _record_processes(monkeypatch)
+
+    started = time.monotonic()
+    response = client.post("/tools/convert_to_markdown", files={"file": ("citas.html", payload)})
+
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Document conversion exceeded the 1 s limit"
+    assert time.monotonic() - started < 10
+    assert [process.returncode for process in spawned] == [-signal.SIGKILL]
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_html_that_expands_past_the_extraction_limit_is_413(service, monkeypatch):
+    module, client = service
+    payload = ("<blockquote>" * 20 + "<p>l</p>" * 200 + "</blockquote>" * 20).encode()  # ~17 KB de Markdown
+    monkeypatch.setattr(module, "MAX_EXTRACTED_CHARS", 5_000)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("citas.html", payload)})
+    assert response.status_code == 413
+    assert response.json()["detail"] == "Extracted text exceeds 5000 characters"
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_fastmcp_inline_html_reports_the_limit_instead_of_an_internal_error(service, monkeypatch):
+    import asyncio
+
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    module, _ = service
+    monkeypatch.setattr(module, "MAX_EXTRACTED_CHARS", 5_000)
+    content = "<blockquote>" * 20 + "<p>l</p>" * 200 + "</blockquote>" * 20
+    with pytest.raises(ToolError) as excinfo:
+        asyncio.run(module.mcp.call_tool("convert_to_markdown", {"filename": "a.html", "content": content}))
+    assert "Extracted text exceeds 5000 characters" in str(excinfo.value)
+    assert list(module.STORAGE.iterdir()) == []
+    ok = asyncio.run(module.mcp.call_tool("convert_to_markdown", {"filename": "a.html", "content": HTML_SAMPLE}))
+    assert "Informe" in str(ok)

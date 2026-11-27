@@ -1,11 +1,11 @@
-"""Extrae el texto de un PDF o un DOCX y lo escribe en la salida estándar.
+"""Extrae el texto de un PDF o un DOCX, o convierte un HTML a Markdown, y lo escribe en la salida estándar.
 
 No lo importa nadie: ``main.py`` lo ejecuta en un proceso aparte (``python -P extract_worker.py ...``) y lo mata
-si agota su plazo, porque pypdf y python-docx no acotan ni su CPU ni su memoria y un documento de pocos KB puede
-pedir minutos y GB (las medidas están en ``main.py``). Aquí dentro el proceso se pone además un tope de memoria
-y otro de CPU.
+si agota su plazo, porque pypdf, python-docx y markdownify no acotan ni su CPU ni su memoria y un documento de
+pocos KB puede pedir minutos y GB (las medidas están en ``main.py``). Aquí dentro el proceso se pone además un
+tope de memoria y otro de CPU.
 
-Uso: ``extract_worker.py pdf|docx RUTA MEMORIA_BYTES CPU_SEGUNDOS MAX_CARACTERES MAX_PAGINAS MAX_DOCX_BYTES``.
+Uso: ``extract_worker.py pdf|docx|html RUTA MEMORIA_BYTES CPU_SEGUNDOS MAX_CARACTERES MAX_PAGINAS MAX_DOCX_BYTES``.
 Código de salida 0 y el texto en stdout (UTF-8); 3 y el motivo en stdout si el documento pasa de algún tope,
 incluido el de memoria; cualquier otro si no se pudo interpretar.
 """
@@ -59,6 +59,14 @@ def docx_texts(path, max_bytes):
     return (text for text in paragraphs if text)
 
 
+def html_texts(path):
+    """El HTML convertido a Markdown con markdownify, como un único texto (lo acota ``bounded``)."""
+    from markdownify import markdownify
+
+    with open(path, encoding="utf-8", errors="ignore") as source:
+        return [markdownify(source.read())]
+
+
 def peak_address_space():
     """Bytes de espacio de direcciones que ha llegado a ocupar este proceso: lo que acota ``RLIMIT_AS``."""
     try:
@@ -92,7 +100,12 @@ def main(kind, path, memory, cpu_seconds, max_chars, max_pages, max_docx_bytes):
     # El plazo lo vigila quien lanza este proceso; si muere antes de matarlo, el tope de CPU lo acaba igual.
     resource.setrlimit(resource.RLIMIT_CPU, (int(cpu_seconds), int(cpu_seconds)))
     try:
-        texts = pdf_texts(path, int(max_pages)) if kind == "pdf" else docx_texts(path, int(max_docx_bytes))
+        if kind == "pdf":
+            texts = pdf_texts(path, int(max_pages))
+        elif kind == "docx":
+            texts = docx_texts(path, int(max_docx_bytes))
+        else:
+            texts = html_texts(path)
         data = SEPARATOR.join(bounded(texts, int(max_chars))).encode("utf-8", "surrogatepass")
     except Rejected as exc:
         sys.stdout.buffer.write(str(exc).encode())

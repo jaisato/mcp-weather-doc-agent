@@ -83,3 +83,51 @@ def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypat
 def test_infer_location(agent, message, expected):
     module, _, _ = agent
     assert module.infer_location(message) == expected
+
+
+FORECAST = {
+    "location": {"name": "Madrid", "country": "España", "latitude": 40.4, "longitude": -3.7},
+    "forecast": {
+        "daily": {
+            "time": ["2026-11-26"], "temperature_2m_min": [5], "temperature_2m_max": [15],
+            "precipitation_sum": [0], "wind_speed_10m_max": [10],
+        },
+        "current": {"temperature_2m": 12, "wind_speed_10m": 5},
+    },
+    "source": "Open-Meteo",
+}
+
+
+def test_hf_generation_does_not_block_the_event_loop(agent):
+    # Con LLM_PROVIDER=hf la pipeline de transformers tarda segundos: llamada desde el endpoint async, el
+    # servicio dejaba de responder (también /health) hasta que terminaba de generar.
+    import asyncio
+    import time
+
+    module, _, use = agent
+    real_client = httpx.AsyncClient  # antes de que `use` lo sustituya para las llamadas a la tool
+
+    def slow_pipe(prompt, max_new_tokens):
+        time.sleep(1.5)
+        return [{"generated_text": "Respuesta generada"}]
+
+    module.agent.pipe = slow_pipe
+    module.agent.provider = "hf"
+    use(lambda req: httpx.Response(200, json=FORECAST))
+
+    async def scenario():
+        transport = httpx.ASGITransport(app=module.app)
+        async with real_client(transport=transport, base_url="http://agent.test") as client:
+            started = time.perf_counter()
+            chat = asyncio.create_task(client.post("/chat", json={"message": "tiempo en Madrid"}))
+            await asyncio.sleep(0.3)  # /chat ya está generando (si bloquease el bucle, esto tardaría 1,5 s)
+            health = await client.get("/health")
+            elapsed, generating = time.perf_counter() - started, not chat.done()
+            return health, elapsed, generating, await chat
+
+    health, elapsed, generating, chat = asyncio.run(scenario())
+    assert health.status_code == 200
+    assert generating, "/health no respondió hasta que terminó la generación"
+    assert elapsed < 1.0, f"/health tardó {elapsed:.2f} s"
+    assert chat.status_code == 200
+    assert chat.json()["answer"] == "Respuesta generada"
