@@ -62,3 +62,19 @@ def test_location_is_bounded(weather, location):
     client, use = weather
     use(lambda req: pytest.fail("the provider must not be called"))
     assert client.post("/tools/weather_forecast", json={"location": location}).status_code == 422
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # El 422 de validación repetía el valor y no se podía serializar: 500.
+        '{"location": "Madrid", "days": NaN}',
+        '{"location": "Mad\\ud800rid"}',
+    ],
+)
+def test_json_that_cannot_be_answered_is_422_not_500(weather, body):
+    client, use = weather
+    use(lambda req: pytest.fail("no debe llamar a Open-Meteo"))
+    r = client.post("/tools/weather_forecast", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["type"] == "json_invalid"

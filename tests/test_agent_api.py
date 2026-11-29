@@ -144,3 +144,34 @@ def test_hf_generation_does_not_block_the_event_loop(agent):
     assert elapsed < 1.0, f"/health tardó {elapsed:.2f} s"
     assert chat.status_code == 200
     assert chat.json()["answer"] == "Respuesta generada"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # json.loads acepta NaN y escapes \ud800 sin pareja: el 422 de `days` no se podía serializar y un
+        # surrogate en el mensaje o la ubicación rompía la llamada a la tool; 500 en todos los casos.
+        '{"message": "tiempo en Madrid", "days": NaN}',
+        '{"message": "tiempo en Madrid", "days": Infinity}',
+        '{"message": "tiempo en Mad\\ud800"}',
+        '{"message": "tiempo", "location": "\\udc80"}',
+    ],
+)
+def test_chat_json_that_cannot_be_answered_is_422_not_500(agent, body):
+    _, client, use = agent
+    calls = []
+    use(lambda req: calls.append(req) or httpx.Response(200, json=FORECAST))
+    r = client.post("/chat", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["type"] == "json_invalid"
+    assert calls == []
+
+
+def test_chat_with_escaped_emoji_still_reaches_the_tool(agent):
+    _, client, use = agent
+    sent = []
+    use(lambda req: sent.append(req.content) or httpx.Response(200, json=FORECAST))
+    body = '{"message": "tiempo en Madrid \\ud83d\\ude00", "location": "Madrid"}'
+    r = client.post("/chat", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert sent and b'"location":"Madrid"' in sent[0]

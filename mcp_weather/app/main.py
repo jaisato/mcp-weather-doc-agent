@@ -1,7 +1,10 @@
+import json
 import os
+import re
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.routing import APIRoute
 from mcp.server.fastmcp import FastMCP
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -13,7 +16,55 @@ from pydantic import BaseModel, Field
 provider=TracerProvider(); trace.set_tracer_provider(provider)
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=os.getenv('OTEL_EXPORTER_OTLP_ENDPOINT','http://localhost:4318')+'/v1/traces')))
 tracer=trace.get_tracer('mcp-weather')
+
+# Cuerpos JSON estrictos. Starlette lee el cuerpo con json.loads, que acepta NaN/Infinity (no son JSON) y escapes
+# \ud800 sin pareja (una str que no se puede codificar en UTF-8). `days: NaN` o una `location` así no pasan la
+# validación, pero el 422 repetía ese valor y no se podía serializar: 500. Se rechazan como JSON inválido (422
+# json_invalid), igual que un JSON mal formado.
+_SURROGATE=re.compile('[\ud800-\udfff]')
+
+
+def strict_json_loads(body: bytes):
+    doc=body.decode(json.detect_encoding(body), 'surrogatepass')
+
+    def reject_constant(name: str):
+        raise json.JSONDecodeError(f'{name} is not valid JSON', doc, 0)
+
+    value=json.loads(doc, parse_constant=reject_constant)
+    pending=[value]
+    while pending:
+        item=pending.pop()
+        if isinstance(item, str):
+            if _SURROGATE.search(item):
+                raise json.JSONDecodeError('Unpaired surrogate escape: not valid Unicode', doc, 0)
+        elif isinstance(item, dict):
+            pending.extend(item); pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return value
+
+
+class StrictJSONRequest(Request):
+    async def json(self):
+        if not hasattr(self, '_json'):
+            self._json=strict_json_loads(await self.body())
+        return self._json
+
+
+class StrictJSONRoute(APIRoute):
+    """Patrón de FastAPI para un Request propio: FastAPI convierte el JSONDecodeError en el 422 de siempre."""
+
+    def get_route_handler(self):
+        handler=super().get_route_handler()
+
+        async def strict_handler(request: Request):
+            return await handler(StrictJSONRequest(request.scope, request.receive))
+
+        return strict_handler
+
+
 app=FastAPI(title='MCP Weather Tool')
+app.router.route_class=StrictJSONRoute  # antes de declarar las rutas
 FastAPIInstrumentor.instrument_app(app)
 
 class WeatherRequest(BaseModel):
