@@ -85,9 +85,22 @@ async def complete(prompt: str) -> str:
         return agent.complete(prompt)
     return await anyio.to_thread.run_sync(agent.complete, prompt)
 
+# Un nombre de lugar: palabras con mayúscula inicial ("San Sebastián", "L'Hospitalet", "A Coruña") unidas por
+# espacios o por las partículas que llevan los topónimos ("Las Palmas de Gran Canaria", "Sant Cugat del Vallès").
+_PLACE_WORD = r"(?:d['’])?[A-ZÁÉÍÓÚÑÜÀÈÒÏÇ][^\W\d_]*(?:['’-][^\W\d_]+)*"
+_PLACE = rf"{_PLACE_WORD}(?:\s+(?:(?:de|del|la|las|los|el)\s+)*{_PLACE_WORD})*"
+
+
 def infer_location(text: str) -> str:
     # \b: sin él "en"/"de" casaban al final de otra palabra ("puede llover en
     # Bilbao" daba la ubicación "llover en Bilbao").
+    # Primero, el nombre con mayúsculas que sigue a la preposición: antes se tomaba todo lo que venía detrás,
+    # y "Qué tiempo hará en Terrassa los próximos días" (el ejemplo del README) mandaba al geocodificador
+    # "Terrassa los próximos días"; "en Madrid hoy", "Madrid hoy".
+    m=re.search(rf'\b(?i:en|de|para)\s+({_PLACE})', text)
+    if m:
+        return m.group(1)
+    # Todo en minúsculas no se puede separar del resto de la frase: como antes.
     m=re.search(r'\b(?:en|de|para)\s+([A-ZÁÉÍÓÚÑa-záéíóúñüÜ\s-]{3,})', text)
     return (m.group(1).strip(' ?.!,') if m else text.strip()) or 'Madrid'
 

@@ -78,6 +78,19 @@ def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypat
         ("¿Qué tiempo hará en Terrassa?", "Terrassa"),
         ("Puede llover en Bilbao", "Bilbao"),
         ("Previsión para Sevilla", "Sevilla"),
+        # La ciudad seguida de más palabras: antes iban todas al geocodificador.
+        ("Qué tiempo hará en Terrassa los próximos días", "Terrassa"),
+        ("Qué tiempo hace en Madrid hoy", "Madrid"),
+        ("¿Lloverá en Bilbao mañana?", "Bilbao"),
+        ("tiempo en San Sebastián este fin de semana", "San Sebastián"),
+        ("Temperatura de mañana en Valencia", "Valencia"),
+        ("¿Cómo está el clima en Las Palmas de Gran Canaria?", "Las Palmas de Gran Canaria"),
+        ("el tiempo en A Coruña", "A Coruña"),
+        ("Tiempo en L'Hospitalet de Llobregat el lunes", "L'Hospitalet de Llobregat"),
+        ("Para Sevilla, ¿lloverá?", "Sevilla"),
+        # Sin mayúsculas no hay forma de separar la ciudad del resto: se conserva lo de antes.
+        ("tiempo en madrid", "madrid"),
+        ("qué tiempo hace", "qué tiempo hace"),
     ],
 )
 def test_infer_location(agent, message, expected):
