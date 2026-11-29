@@ -430,3 +430,53 @@ def test_fastmcp_inline_html_reports_the_limit_instead_of_an_internal_error(serv
     assert list(module.STORAGE.iterdir()) == []
     ok = asyncio.run(module.mcp.call_tool("convert_to_markdown", {"filename": "a.html", "content": HTML_SAMPLE}))
     assert "Informe" in str(ok)
+
+
+def _pdf_with_to_unicode(mapping: dict[str, str], shown: bytes) -> bytes:
+    """PDF mínimo con Helvetica y una CMap ToUnicode que asigna a cada código (hex) el destino UTF-16BE (hex)."""
+    entries = b" ".join(b"<%s> <%s>" % (code.encode(), dest.encode()) for code, dest in mapping.items())
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /T def "
+        b"1 begincodespacerange <00> <FF> endcodespacerange "
+        + b"%d beginbfchar " % len(mapping) + entries + b" endbfchar endcmap "
+        b"CMapName currentdict /CMap defineresource pop end end"
+    )
+    content = b"BT /F1 12 Tf 72 720 Td (" + shown + b") Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>",
+        b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+        b"<< /Length %d >>\nstream\n" % len(cmap) + cmap + b"\nendstream",
+    ]
+    pdf, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(pdf)
+    pdf += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    pdf += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    pdf += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(pdf)
+
+
+@pytest.mark.parametrize(
+    ("mapping", "shown", "expected"),
+    [
+        # pypdf decodifica la ToUnicode con surrogatepass: <D800> salía como surrogate suelto, el .md no se
+        # podía escribir en UTF-8 y la tool respondía 500 dejando el fichero a medias.
+        ({"41": "D800"}, b"HolaA", "Hola�"),
+        # Un par partido en dos glifos es un carácter válido: se une.
+        ({"41": "D83D", "42": "DE00"}, b"HolaAB", "Hola\U0001f600"),
+    ],
+)
+def test_pdf_text_with_surrogates_is_valid_unicode(service, mapping, shown, expected):
+    module, client = service
+    pdf = _pdf_with_to_unicode(mapping, shown)
+    response = client.post("/tools/convert_to_markdown", files={"file": ("cmap.pdf", pdf, "application/pdf")})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["markdown_preview"] == f"# cmap.pdf\n\n{expected}"
+    assert (module.STORAGE / f"{result['job_id']}.md").read_text(encoding="utf-8") == f"# cmap.pdf\n\n{expected}"
+    assert [p.name for p in module.STORAGE.iterdir()] == [f"{result['job_id']}.md"]
