@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 
@@ -30,7 +31,14 @@ def strict_json_loads(body: bytes):
     def reject_constant(name: str):
         raise json.JSONDecodeError(f'{name} is not valid JSON', doc, 0)
 
-    value=json.loads(doc, parse_constant=reject_constant)
+    def finite_float(literal: str) -> float:
+        # "1e999" no es una constante: desborda el float y json.loads lo convierte en inf sin pasar por parse_constant.
+        number=float(literal)
+        if not math.isfinite(number):
+            raise json.JSONDecodeError(f'{literal} is out of range', doc, 0)
+        return number
+
+    value=json.loads(doc, parse_constant=reject_constant, parse_float=finite_float)
     pending=[value]
     while pending:
         item=pending.pop()

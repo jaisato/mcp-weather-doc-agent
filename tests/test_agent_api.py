@@ -155,6 +155,9 @@ def test_hf_generation_does_not_block_the_event_loop(agent):
         '{"message": "tiempo en Madrid", "days": Infinity}',
         '{"message": "tiempo en Mad\\ud800"}',
         '{"message": "tiempo", "location": "\\udc80"}',
+        # 1e999 no es una constante: desborda el float y json.loads lo deja en inf.
+        '{"message": "tiempo en Madrid", "days": 1e999}',
+        '{"message": "tiempo", "location": -1e999}',
     ],
 )
 def test_chat_json_that_cannot_be_answered_is_422_not_500(agent, body):

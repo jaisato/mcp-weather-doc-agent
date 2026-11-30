@@ -70,6 +70,8 @@ def test_location_is_bounded(weather, location):
         # El 422 de validación repetía el valor y no se podía serializar: 500.
         '{"location": "Madrid", "days": NaN}',
         '{"location": "Mad\\ud800rid"}',
+        # 1e999 no es una constante: desborda el float y json.loads lo deja en inf.
+        '{"location": "Madrid", "days": 1e999}',
     ],
 )
 def test_json_that_cannot_be_answered_is_422_not_500(weather, body):
