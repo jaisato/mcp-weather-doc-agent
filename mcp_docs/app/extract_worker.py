@@ -6,10 +6,11 @@ pocos KB puede pedir minutos y GB (las medidas están en ``main.py``). Aquí den
 tope de memoria y otro de CPU.
 
 Uso: ``extract_worker.py pdf|docx|html RUTA MEMORIA_BYTES CPU_SEGUNDOS MAX_CARACTERES MAX_PAGINAS MAX_DOCX_BYTES``.
-Código de salida 0 y el texto en stdout (UTF-8); 3 y el motivo en stdout si el documento pasa de algún tope,
+Código de salida 0 y el texto en stdout (UTF-8 válido, sin surrogates); 3 y el motivo en stdout si el documento pasa de algún tope,
 incluido el de memoria; cualquier otro si no se pudo interpretar.
 """
 import os
+import re
 import resource
 import sys
 import zipfile
@@ -34,6 +35,22 @@ def bounded(texts, max_chars):
         if total > max_chars:
             raise Rejected(f"Extracted text exceeds {max_chars} characters")
         yield text
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def valid_unicode(text):
+    """``text`` sin surrogates: los pares partidos se unen y cada uno suelto pasa a ser U+FFFD.
+
+    pypdf decodifica las CMap ToUnicode con ``surrogatepass``: un PDF de unos cientos de bytes que asigna a un
+    glifo ``<D800>`` devolvía un surrogate suelto, que viajaba hasta ``main.py`` y no se podía escribir en UTF-8
+    (la tool respondía 500 y dejaba el .md a medias). Un par partido en dos glifos (``<D83D>``, ``<DE00>``) es
+    un carácter válido y se conserva.
+    """
+    if not _SURROGATE.search(text):
+        return text
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def pdf_texts(path, max_pages):
@@ -106,7 +123,7 @@ def main(kind, path, memory, cpu_seconds, max_chars, max_pages, max_docx_bytes):
             texts = docx_texts(path, int(max_docx_bytes))
         else:
             texts = html_texts(path)
-        data = SEPARATOR.join(bounded(texts, int(max_chars))).encode("utf-8", "surrogatepass")
+        data = valid_unicode(SEPARATOR.join(bounded(texts, int(max_chars)))).encode("utf-8")
     except Rejected as exc:
         sys.stdout.buffer.write(str(exc).encode())
         return REJECTED

@@ -78,6 +78,32 @@ def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypat
         ("¿Qué tiempo hará en Terrassa?", "Terrassa"),
         ("Puede llover en Bilbao", "Bilbao"),
         ("Previsión para Sevilla", "Sevilla"),
+        # La ciudad seguida de más palabras: antes iban todas al geocodificador.
+        ("Qué tiempo hará en Terrassa los próximos días", "Terrassa"),
+        ("Qué tiempo hace en Madrid hoy", "Madrid"),
+        ("¿Lloverá en Bilbao mañana?", "Bilbao"),
+        ("tiempo en San Sebastián este fin de semana", "San Sebastián"),
+        ("Temperatura de mañana en Valencia", "Valencia"),
+        ("¿Cómo está el clima en Las Palmas de Gran Canaria?", "Las Palmas de Gran Canaria"),
+        ("el tiempo en A Coruña", "A Coruña"),
+        ("Tiempo en L'Hospitalet de Llobregat el lunes", "L'Hospitalet de Llobregat"),
+        ("Para Sevilla, ¿lloverá?", "Sevilla"),
+        # Sin mayúsculas no hay forma de separar la ciudad del resto: se conserva lo de antes.
+        ("tiempo en madrid", "madrid"),
+        ("qué tiempo hace", "qué tiempo hace"),
+        # Solo la primera palabra con mayúscula: el nombre se quedaba en "San" y en "Santiago".
+        ("tiempo en San sebastián", "San sebastián"),
+        ("tiempo en Santiago de compostela", "Santiago de compostela"),
+        ("tiempo en Jerez de la frontera", "Jerez de la frontera"),
+        ("el tiempo en La coruña", "La coruña"),
+        # ...sin volver a llevarse la frase que sigue a la ciudad.
+        ("¿Lloverá en San sebastián mañana?", "San sebastián"),
+        ("tiempo en Santiago de compostela este fin de semana", "Santiago de compostela"),
+        ("Qué tiempo hace en Las palmas de gran canaria hoy", "Las palmas de gran canaria"),
+        # "de" seguido de una expresión de tiempo no es parte del nombre.
+        ("Qué tiempo hace en Madrid de noche", "Madrid"),
+        ("tiempo en Bilbao de la semana que viene", "Bilbao"),
+        ("tiempo en Vigo del lunes al viernes", "Vigo"),
     ],
 )
 def test_infer_location(agent, message, expected):
@@ -131,3 +157,37 @@ def test_hf_generation_does_not_block_the_event_loop(agent):
     assert elapsed < 1.0, f"/health tardó {elapsed:.2f} s"
     assert chat.status_code == 200
     assert chat.json()["answer"] == "Respuesta generada"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # json.loads acepta NaN y escapes \ud800 sin pareja: el 422 de `days` no se podía serializar y un
+        # surrogate en el mensaje o la ubicación rompía la llamada a la tool; 500 en todos los casos.
+        '{"message": "tiempo en Madrid", "days": NaN}',
+        '{"message": "tiempo en Madrid", "days": Infinity}',
+        '{"message": "tiempo en Mad\\ud800"}',
+        '{"message": "tiempo", "location": "\\udc80"}',
+        # 1e999 no es una constante: desborda el float y json.loads lo deja en inf.
+        '{"message": "tiempo en Madrid", "days": 1e999}',
+        '{"message": "tiempo", "location": -1e999}',
+    ],
+)
+def test_chat_json_that_cannot_be_answered_is_422_not_500(agent, body):
+    _, client, use = agent
+    calls = []
+    use(lambda req: calls.append(req) or httpx.Response(200, json=FORECAST))
+    r = client.post("/chat", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["type"] == "json_invalid"
+    assert calls == []
+
+
+def test_chat_with_escaped_emoji_still_reaches_the_tool(agent):
+    _, client, use = agent
+    sent = []
+    use(lambda req: sent.append(req.content) or httpx.Response(200, json=FORECAST))
+    body = '{"message": "tiempo en Madrid \\ud83d\\ude00", "location": "Madrid"}'
+    r = client.post("/chat", content=body, headers={"content-type": "application/json"})
+    assert r.status_code == 200, r.text
+    assert sent and b'"location":"Madrid"' in sent[0]

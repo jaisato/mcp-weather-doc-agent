@@ -1,3 +1,5 @@
+import json
+import math
 import os
 import re
 import threading
@@ -5,8 +7,9 @@ from pathlib import Path
 
 import anyio
 import httpx
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
+from fastapi.routing import APIRoute
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -17,7 +20,62 @@ from pydantic import BaseModel
 provider=TracerProvider(); trace.set_tracer_provider(provider)
 provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=os.getenv('OTEL_EXPORTER_OTLP_ENDPOINT','http://localhost:4318')+'/v1/traces')))
 tracer=trace.get_tracer('agent-api')
+
+# Cuerpos JSON estrictos. Starlette lee el cuerpo con json.loads, que acepta NaN/Infinity (no son JSON) y escapes
+# \ud800 sin pareja (una str que no se puede codificar en UTF-8). El 422 de validación repetía ese valor y no se
+# podía serializar, y si pasaba la validación la llamada a la tool fallaba al codificarlo: 500 en los dos casos.
+# Se rechazan como JSON inválido (422 json_invalid), igual que un JSON mal formado.
+_SURROGATE=re.compile('[\ud800-\udfff]')
+
+
+def strict_json_loads(body: bytes):
+    doc=body.decode(json.detect_encoding(body), 'surrogatepass')
+
+    def reject_constant(name: str):
+        raise json.JSONDecodeError(f'{name} is not valid JSON', doc, 0)
+
+    def finite_float(literal: str) -> float:
+        # "1e999" no es una constante: desborda el float y json.loads lo convierte en inf sin pasar por parse_constant.
+        number=float(literal)
+        if not math.isfinite(number):
+            raise json.JSONDecodeError(f'{literal} is out of range', doc, 0)
+        return number
+
+    value=json.loads(doc, parse_constant=reject_constant, parse_float=finite_float)
+    pending=[value]
+    while pending:
+        item=pending.pop()
+        if isinstance(item, str):
+            if _SURROGATE.search(item):
+                raise json.JSONDecodeError('Unpaired surrogate escape: not valid Unicode', doc, 0)
+        elif isinstance(item, dict):
+            pending.extend(item); pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return value
+
+
+class StrictJSONRequest(Request):
+    async def json(self):
+        if not hasattr(self, '_json'):
+            self._json=strict_json_loads(await self.body())
+        return self._json
+
+
+class StrictJSONRoute(APIRoute):
+    """Patrón de FastAPI para un Request propio: FastAPI convierte el JSONDecodeError en el 422 de siempre."""
+
+    def get_route_handler(self):
+        handler=super().get_route_handler()
+
+        async def strict_handler(request: Request):
+            return await handler(StrictJSONRequest(request.scope, request.receive))
+
+        return strict_handler
+
+
 app=FastAPI(title='Agent API using MCP Tools')
+app.router.route_class=StrictJSONRoute  # antes de declarar las rutas
 FastAPIInstrumentor.instrument_app(app)
 WEATHER=os.getenv('MCP_WEATHER_URL','http://localhost:8001')
 DOCS=os.getenv('MCP_DOCS_URL','http://localhost:8002')
@@ -85,9 +143,40 @@ async def complete(prompt: str) -> str:
         return agent.complete(prompt)
     return await anyio.to_thread.run_sync(agent.complete, prompt)
 
+# Un nombre de lugar: palabras con mayúscula inicial ("San Sebastián", "L'Hospitalet", "A Coruña") unidas por
+# espacios o por las partículas que llevan los topónimos ("Las Palmas de Gran Canaria", "Sant Cugat del Vallès").
+_PLACE_WORD = r"(?:d['’])?[A-ZÁÉÍÓÚÑÜÀÈÒÏÇ][^\W\d_]*(?:['’-][^\W\d_]+)*"
+_PARTICLES = r"(?:(?:de|del|la|las|los|el)\s+)*"
+_ANY_WORD = r"[^\W\d_]+(?:['’-][^\W\d_]+)*"
+# Quien escribe solo la primera mayúscula ("San sebastián", "Santiago de compostela") se quedaba con "San" y
+# "Santiago". La palabra siguiente es del nombre, vaya como vaya, en dos casos que no son prosa:
+# 1) tras una palabra que abre un topónimo y no lo es por sí sola ("San sebastián", "La coruña", "Ciudad de méxico");
+_OPENER = r"(?:San|Santa|Santo|Sant|El|La|Las|Los|A|O|Nueva|Nuevo|Buenos|Ciudad|Puerto|Villa)"
+_HEAD = rf"(?:{_OPENER}\s+{_PARTICLES}{_ANY_WORD}|{_PLACE_WORD})"
+# 2) tras "de"/"del" ("Santiago de compostela", "Jerez de la frontera"), salvo que lo que siga sea una
+#    expresión de tiempo ("Madrid de noche", "Vigo del lunes al viernes").
+_NOT_A_NAME = (
+    r"(?:hoy|mañana|noche|días?|tarde|madrugada|semana|fin|lunes|martes|miércoles|jueves|viernes|sábado|domingo"
+    r"|est[aeo]s?|momento|nuevo|la|las|los|el)\b"
+)
+_AFTER_DE = (
+    rf"(?:de|del)\s+(?:(?:la|las|los|el)\s+)?(?!{_NOT_A_NAME})(?:(?i:san|santa|santo|sant|gran)\s+)?{_ANY_WORD}"
+)
+# shortcut: fuera de esos dos casos, una segunda palabra en minúscula ("Dos hermanas") sigue sin entrar; para
+# cubrirlos todos hace falta un nomenclátor o el propio geocodificador, no más expresiones regulares.
+_PLACE = rf"{_HEAD}(?:\s+(?:{_PARTICLES}{_HEAD}|{_AFTER_DE}))*"
+
+
 def infer_location(text: str) -> str:
     # \b: sin él "en"/"de" casaban al final de otra palabra ("puede llover en
     # Bilbao" daba la ubicación "llover en Bilbao").
+    # Primero, el nombre con mayúsculas que sigue a la preposición: antes se tomaba todo lo que venía detrás,
+    # y "Qué tiempo hará en Terrassa los próximos días" (el ejemplo del README) mandaba al geocodificador
+    # "Terrassa los próximos días"; "en Madrid hoy", "Madrid hoy".
+    m=re.search(rf'\b(?i:en|de|para)\s+({_PLACE})', text)
+    if m:
+        return m.group(1)
+    # Todo en minúsculas no se puede separar del resto de la frase: como antes.
     m=re.search(r'\b(?:en|de|para)\s+([A-ZÁÉÍÓÚÑa-záéíóúñüÜ\s-]{3,})', text)
     return (m.group(1).strip(' ?.!,') if m else text.strip()) or 'Madrid'
 
