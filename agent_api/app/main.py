@@ -146,7 +146,25 @@ async def complete(prompt: str) -> str:
 # Un nombre de lugar: palabras con mayúscula inicial ("San Sebastián", "L'Hospitalet", "A Coruña") unidas por
 # espacios o por las partículas que llevan los topónimos ("Las Palmas de Gran Canaria", "Sant Cugat del Vallès").
 _PLACE_WORD = r"(?:d['’])?[A-ZÁÉÍÓÚÑÜÀÈÒÏÇ][^\W\d_]*(?:['’-][^\W\d_]+)*"
-_PLACE = rf"{_PLACE_WORD}(?:\s+(?:(?:de|del|la|las|los|el)\s+)*{_PLACE_WORD})*"
+_PARTICLES = r"(?:(?:de|del|la|las|los|el)\s+)*"
+_ANY_WORD = r"[^\W\d_]+(?:['’-][^\W\d_]+)*"
+# Quien escribe solo la primera mayúscula ("San sebastián", "Santiago de compostela") se quedaba con "San" y
+# "Santiago". La palabra siguiente es del nombre, vaya como vaya, en dos casos que no son prosa:
+# 1) tras una palabra que abre un topónimo y no lo es por sí sola ("San sebastián", "La coruña", "Ciudad de méxico");
+_OPENER = r"(?:San|Santa|Santo|Sant|El|La|Las|Los|A|O|Nueva|Nuevo|Buenos|Ciudad|Puerto|Villa)"
+_HEAD = rf"(?:{_OPENER}\s+{_PARTICLES}{_ANY_WORD}|{_PLACE_WORD})"
+# 2) tras "de"/"del" ("Santiago de compostela", "Jerez de la frontera"), salvo que lo que siga sea una
+#    expresión de tiempo ("Madrid de noche", "Vigo del lunes al viernes").
+_NOT_A_NAME = (
+    r"(?:hoy|mañana|noche|días?|tarde|madrugada|semana|fin|lunes|martes|miércoles|jueves|viernes|sábado|domingo"
+    r"|est[aeo]s?|momento|nuevo|la|las|los|el)\b"
+)
+_AFTER_DE = (
+    rf"(?:de|del)\s+(?:(?:la|las|los|el)\s+)?(?!{_NOT_A_NAME})(?:(?i:san|santa|santo|sant|gran)\s+)?{_ANY_WORD}"
+)
+# shortcut: fuera de esos dos casos, una segunda palabra en minúscula ("Dos hermanas") sigue sin entrar; para
+# cubrirlos todos hace falta un nomenclátor o el propio geocodificador, no más expresiones regulares.
+_PLACE = rf"{_HEAD}(?:\s+(?:{_PARTICLES}{_HEAD}|{_AFTER_DE}))*"
 
 
 def infer_location(text: str) -> str:

@@ -91,6 +91,19 @@ def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypat
         # Sin mayúsculas no hay forma de separar la ciudad del resto: se conserva lo de antes.
         ("tiempo en madrid", "madrid"),
         ("qué tiempo hace", "qué tiempo hace"),
+        # Solo la primera palabra con mayúscula: el nombre se quedaba en "San" y en "Santiago".
+        ("tiempo en San sebastián", "San sebastián"),
+        ("tiempo en Santiago de compostela", "Santiago de compostela"),
+        ("tiempo en Jerez de la frontera", "Jerez de la frontera"),
+        ("el tiempo en La coruña", "La coruña"),
+        # ...sin volver a llevarse la frase que sigue a la ciudad.
+        ("¿Lloverá en San sebastián mañana?", "San sebastián"),
+        ("tiempo en Santiago de compostela este fin de semana", "Santiago de compostela"),
+        ("Qué tiempo hace en Las palmas de gran canaria hoy", "Las palmas de gran canaria"),
+        # "de" seguido de una expresión de tiempo no es parte del nombre.
+        ("Qué tiempo hace en Madrid de noche", "Madrid"),
+        ("tiempo en Bilbao de la semana que viene", "Bilbao"),
+        ("tiempo en Vigo del lunes al viernes", "Vigo"),
     ],
 )
 def test_infer_location(agent, message, expected):
