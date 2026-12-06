@@ -84,6 +84,10 @@ STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted'))
 # Mismo límite que mcp_docs: el documento se lee entero en memoria antes de
 # reenviarlo, así que sin tope una subida enorme agotaba la RAM del servicio.
 MAX_UPLOAD_BYTES=int(os.getenv('MAX_UPLOAD_BYTES', str(20 * 1024 * 1024)))
+# Tope de la petición entera (fichero + envoltura multipart), como en mcp_docs: sin él, Starlette volcaba a un
+# temporal la subida completa, fuera del tamaño que fuera, antes de que el endpoint la midiera.
+MULTIPART_OVERHEAD_BYTES=64 * 1024
+MAX_REQUEST_BYTES=MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
 
 
 def upstream_error(exc: httpx.HTTPError) -> HTTPException:
@@ -210,7 +214,7 @@ async def chat(req: ChatRequest):
         answer=await complete('\n'.join(lines))
         return {'intent':'weather','tool':'weather_forecast','model_provider':agent.provider,'model_id':agent.model_id,'answer':answer,'raw':data}
 
-@app.post('/documents/convert')
+@app.post('/documents/convert', max_body_size=MAX_REQUEST_BYTES)
 async def convert_document(file: UploadFile=File(...), instruction: str=Form('Convierte este documento a markdown')):
     with tracer.start_as_current_span('session.start'):
         content=await file.read(MAX_UPLOAD_BYTES + 1)
