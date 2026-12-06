@@ -97,6 +97,21 @@ def test_subida_enorme_se_corta_sin_leerla_entera(tmp_path, monkeypatch, raw_upl
     assert calls == []
 
 
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+def test_chat_enorme_es_413_sin_leerlo_entero(agent, raw_post, declared):
+    # Una pregunta ocupa unos cientos de bytes, pero FastAPI leía entero cualquier cuerpo antes de validarlo, también
+    # el de una petición simple de otra web (sin preflight CORS) que luego rechaza por Content-Type.
+    module, _, use = agent
+    calls = []
+    use(lambda req: calls.append(req) or httpx.Response(500))
+    chunk = b" " * (64 * 1024)
+    body = [b'{"message": "tiempo en Madrid"', *([chunk] * 64)]
+    status, _, read = raw_post(module.app, "/chat", body, declared=declared)
+    assert status == 413
+    assert read == 0 if declared else read <= module.MAX_CHAT_BODY_BYTES + len(chunk)
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     ("message", "expected"),
     [

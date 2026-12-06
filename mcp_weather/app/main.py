@@ -75,6 +75,10 @@ app=FastAPI(title='MCP Weather Tool')
 app.router.route_class=StrictJSONRoute  # antes de declarar las rutas
 FastAPIInstrumentor.instrument_app(app)
 
+# Tope del cuerpo de /tools/weather_forecast: una petición válida (location de hasta 100 caracteres y days) ocupa
+# unos cientos de bytes, pero FastAPI no acota el cuerpo y lo leía entero antes de validarlo. Por encima, 413.
+MAX_BODY_BYTES=64 * 1024
+
 class WeatherRequest(BaseModel):
     location: str = Field(min_length=1, max_length=100)
     days: int = 3
@@ -107,7 +111,7 @@ async def geocode(location: str):
     if not data.get('results'): raise HTTPException(404, f'Location not found: {location}')
     return data['results'][0]
 
-@app.post('/tools/weather_forecast')
+@app.post('/tools/weather_forecast', max_body_size=MAX_BODY_BYTES)
 async def weather_forecast(req: WeatherRequest):
     with tracer.start_as_current_span('tool.invoke', attributes={'tool.name':'weather_forecast','mcp.service':'weather'}):
         try:
