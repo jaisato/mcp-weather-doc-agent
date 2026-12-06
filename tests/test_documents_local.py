@@ -79,6 +79,39 @@ def test_oversized_upload_is_413_and_leaves_no_files(service, monkeypatch):
     assert ok.status_code == 200
 
 
+@pytest.fixture
+def limited_service(tmp_path, monkeypatch):
+    """El servicio con MAX_UPLOAD_BYTES=4096 desde el arranque: el tope de la ruta se fija al importarlo."""
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", "4096")
+    path = Path(__file__).resolve().parents[1] / "mcp_docs/app/main.py"
+    spec = importlib.util.spec_from_file_location("docs_service_limited_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    yield module
+    module.provider.shutdown()
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+def test_oversized_upload_is_cut_before_it_reaches_the_disk(limited_service, raw_upload, declared):
+    # Starlette volcaba a un temporal el multipart entero antes de que el endpoint midiera el fichero: con un
+    # tope de 4 KiB, una subida de 4 MiB se leía completa (y una de 10 GB llenaba el disco) para dar el mismo 413.
+    module = limited_service
+    status, _, read = raw_upload(module.app, "/tools/convert_to_markdown", size=4 * 1024 * 1024, declared=declared)
+    assert status == 413
+    # Con Content-Length no se lee nada; por trozos, como mucho el tope y el trozo que lo pasa.
+    assert read == 0 if declared else read <= module.MAX_REQUEST_BYTES + 64 * 1024
+    assert list(module.STORAGE.iterdir()) == []
+
+
+def test_upload_of_exactly_the_limit_still_converts(limited_service, raw_upload):
+    module = limited_service
+    status, body, _ = raw_upload(module.app, "/tools/convert_to_markdown", size=module.MAX_UPLOAD_BYTES, declared=True)
+    assert status == 200, body
+    assert [p.suffix for p in module.STORAGE.iterdir()] == [".md"]
+
+
 def test_fastmcp_rejects_oversized_inline_content(service, monkeypatch):
     import asyncio
 

@@ -27,6 +27,12 @@ STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted')).resolve(); STOR
 # Tamaño máximo de un documento subido (bytes). Sin límite, una subida enorme
 # llenaba el disco del volumen compartido antes de intentar convertirla.
 MAX_UPLOAD_BYTES=int(os.getenv('MAX_UPLOAD_BYTES', str(20 * 1024 * 1024)))
+# Tope de la petición entera: el fichero más la envoltura multipart (límites y cabeceras de cada parte). Starlette
+# lee y vuelca a un temporal todo el multipart antes de que el endpoint mida el fichero, así que una subida de
+# 10 GB llegaba entera al disco del contenedor para acabar en el mismo 413; con este tope la ruta corta en cuanto
+# se pasa (o sin leer nada si Content-Length ya lo dice) y el endpoint sigue midiendo el fichero exacto.
+MULTIPART_OVERHEAD_BYTES=64 * 1024
+MAX_REQUEST_BYTES=MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
 # Un DOCX es un ZIP y python-docx descomprime todas sus partes en memoria: un
 # fichero de 250 KB puede declarar 200 MB de XML (430 MB de RSS medidos) y los
 # 20 MB que admite la subida, decenas de GB. zipfile no entrega nunca más bytes
@@ -109,7 +115,7 @@ def _extract(kind: str, path: Path) -> str:
 # python-docx son E/S y CPU bloqueantes. Como `async def` se ejecutaban en el
 # bucle de eventos y un PDF grande dejaba al servicio sin atender /health ni
 # otras peticiones; con `def` FastAPI lo lleva al threadpool.
-@app.post('/tools/convert_to_markdown')
+@app.post('/tools/convert_to_markdown', max_body_size=MAX_REQUEST_BYTES)
 def convert_to_markdown(file: UploadFile=File(...)):
     with tracer.start_as_current_span('tool.invoke', attributes={'tool.name':'convert_to_markdown','mcp.service':'docs'}):
         filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1]

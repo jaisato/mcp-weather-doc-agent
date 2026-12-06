@@ -72,6 +72,46 @@ def test_documento_demasiado_grande_es_413_sin_llamar_a_la_tool(agent, monkeypat
     assert calls == []
 
 
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+def test_subida_enorme_se_corta_sin_leerla_entera(tmp_path, monkeypatch, raw_upload, declared):
+    # El 413 del endpoint llegaba después de que Starlette volcara a un temporal la subida completa: con un tope
+    # de 4 KiB se leían los 4 MiB enteros. Ahora la ruta corta en cuanto se pasa del tope (o sin leer nada si
+    # Content-Length ya lo dice), y la tool no se llama.
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path))
+    monkeypatch.setenv("MAX_UPLOAD_BYTES", "4096")
+    path = Path(__file__).resolve().parents[1] / "agent_api/app/main.py"
+    spec = importlib.util.spec_from_file_location("agent_api_limited_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    calls = []
+    real = httpx.AsyncClient
+    handler = httpx.MockTransport(lambda req: calls.append(req) or httpx.Response(500))
+    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kw: real(transport=handler, **kw))
+    try:
+        status, _, read = raw_upload(module.app, "/documents/convert", size=4 * 1024 * 1024, declared=declared)
+    finally:
+        module.provider.shutdown()
+    assert status == 413
+    assert read == 0 if declared else read <= module.MAX_REQUEST_BYTES + 64 * 1024
+    assert calls == []
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+def test_chat_enorme_es_413_sin_leerlo_entero(agent, raw_post, declared):
+    # Una pregunta ocupa unos cientos de bytes, pero FastAPI leía entero cualquier cuerpo antes de validarlo, también
+    # el de una petición simple de otra web (sin preflight CORS) que luego rechaza por Content-Type.
+    module, _, use = agent
+    calls = []
+    use(lambda req: calls.append(req) or httpx.Response(500))
+    chunk = b" " * (64 * 1024)
+    body = [b'{"message": "tiempo en Madrid"', *([chunk] * 64)]
+    status, _, read = raw_post(module.app, "/chat", body, declared=declared)
+    assert status == 413
+    assert read == 0 if declared else read <= module.MAX_CHAT_BODY_BYTES + len(chunk)
+    assert calls == []
+
+
 @pytest.mark.parametrize(
     ("message", "expected"),
     [

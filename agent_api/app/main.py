@@ -84,6 +84,14 @@ STORAGE=Path(os.getenv('STORAGE_DIR', '/app/storage/converted'))
 # Mismo límite que mcp_docs: el documento se lee entero en memoria antes de
 # reenviarlo, así que sin tope una subida enorme agotaba la RAM del servicio.
 MAX_UPLOAD_BYTES=int(os.getenv('MAX_UPLOAD_BYTES', str(20 * 1024 * 1024)))
+# Tope de la petición entera (fichero + envoltura multipart), como en mcp_docs: sin él, Starlette volcaba a un
+# temporal la subida completa, fuera del tamaño que fuera, antes de que el endpoint la midiera.
+MULTIPART_OVERHEAD_BYTES=64 * 1024
+MAX_REQUEST_BYTES=MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES
+# Tope del cuerpo de /chat: una pregunta ocupa unos cientos de bytes. FastAPI no acota el cuerpo y lo lee entero
+# antes de validarlo, también el de una petición simple de otra web (un fetch() con un Blob sin tipo no lleva
+# preflight CORS) que luego rechaza por Content-Type: unos GB dejaban al servicio sin memoria. Por encima, 413.
+MAX_CHAT_BODY_BYTES=64 * 1024
 
 
 def upstream_error(exc: httpx.HTTPError) -> HTTPException:
@@ -191,7 +199,7 @@ def proxy_download(name: str):
     if path.is_symlink() or not path.is_file(): raise HTTPException(404,'Not found')
     return FileResponse(path, media_type='text/markdown', filename=name)
 
-@app.post('/chat')
+@app.post('/chat', max_body_size=MAX_CHAT_BODY_BYTES)
 async def chat(req: ChatRequest):
     with tracer.start_as_current_span('session.start'):
         wants_weather=any(w in req.message.lower() for w in ['tiempo','meteorolog','clima','weather','forecast','lluvia','temperatura'])
@@ -210,7 +218,7 @@ async def chat(req: ChatRequest):
         answer=await complete('\n'.join(lines))
         return {'intent':'weather','tool':'weather_forecast','model_provider':agent.provider,'model_id':agent.model_id,'answer':answer,'raw':data}
 
-@app.post('/documents/convert')
+@app.post('/documents/convert', max_body_size=MAX_REQUEST_BYTES)
 async def convert_document(file: UploadFile=File(...), instruction: str=Form('Convierte este documento a markdown')):
     with tracer.start_as_current_span('session.start'):
         content=await file.read(MAX_UPLOAD_BYTES + 1)

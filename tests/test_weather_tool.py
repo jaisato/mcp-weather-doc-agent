@@ -80,3 +80,15 @@ def test_json_that_cannot_be_answered_is_422_not_500(weather, body):
     r = client.post("/tools/weather_forecast", content=body, headers={"content-type": "application/json"})
     assert r.status_code == 422, r.text
     assert r.json()["detail"][0]["type"] == "json_invalid"
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["content-length", "chunked"])
+def test_oversized_body_is_413_without_reading_it_whole(weather, raw_post, declared):
+    # Una petición válida ocupa unos cientos de bytes, pero FastAPI leía entero cualquier cuerpo antes de validarlo.
+    client, use = weather
+    use(lambda req: pytest.fail("Open-Meteo must not be called"))
+    route = next(r for r in client.app.routes if getattr(r, "path", "") == "/tools/weather_forecast")
+    chunk = b" " * (64 * 1024)
+    status, _, read = raw_post(client.app, "/tools/weather_forecast", [b'{"location": "Madrid"', *([chunk] * 64)], declared=declared)
+    assert status == 413
+    assert read == 0 if declared else read <= route.max_body_size + len(chunk)
